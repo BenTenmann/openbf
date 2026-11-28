@@ -1,7 +1,8 @@
 //! Native Stage 2 setup pipeline.
 //!
 //! Orchestrates the entire 6-step game build directly in Rust:
-//! 1. Verify inputs & tools (`bake`, base `game`/`openbf` binary, `ffmpeg`, Python for mission gen)
+//! 1. Verify inputs & tools (`bake`, base `game`/`openbf` binary, `ffmpeg`, Python for mission gen;
+//!    a release's shipped `tools/` copies first: [`LauncherPaths::tools_dirs`])
 //! 2. Extract PS2 / Xbox ISOs via `bake extract-iso` / `bake extract-xiso`
 //! 3. Extract compiled Lua via embedded `extract_lua.py`
 //! 4. Generate `missions/*.ron` via embedded `gen_missions.py`
@@ -72,7 +73,7 @@ pub(crate) fn hide_console(cmd: &mut Command) -> &mut Command {
 }
 
 /// True when `program args` runs and exits successfully, with all output discarded.
-fn tool_responds(program: &str, args: &[&str]) -> bool {
+fn tool_responds(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>]) -> bool {
     let mut cmd = Command::new(program);
     cmd.args(args)
         .stdin(Stdio::null())
@@ -81,18 +82,32 @@ fn tool_responds(program: &str, args: &[&str]) -> bool {
     hide_console(&mut cmd).status().is_ok_and(|s| s.success())
 }
 
-/// A Python 3.10+ interpreter on `PATH` and the arguments that select it.
-fn find_python() -> Result<(PathBuf, &'static [&'static str])> {
+/// A Python 3.10+ interpreter and the arguments that select it: a
+/// release's shipped one (`tools/python/python(.exe)` in a tools folder,
+/// [`LauncherPaths::tools_dirs`]) first, else one on `PATH`.
+fn find_python(tools: &[PathBuf]) -> Result<(PathBuf, &'static [&'static str])> {
     #[cfg(target_os = "windows")]
     let candidates: &[(&str, &[&str])] = &[("py", &["-3"]), ("python", &[]), ("python3", &[])];
     #[cfg(not(target_os = "windows"))]
     let candidates: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
 
     const VERSION_CHECK: &str = "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)";
-    candidates
+    let shipped = tools
         .iter()
-        .find(|(bin, extra)| tool_responds(bin, &[*extra, &["-c", VERSION_CHECK]].concat()))
-        .map(|(bin, extra)| (PathBuf::from(bin), *extra))
+        .map(|d| d.join("python").join(format!("python{EXE_SUFFIX}")))
+        .filter(|p| p.is_file())
+        .map(|p| (p.into_os_string(), &[][..]));
+    let on_path = candidates
+        .iter()
+        .map(|(bin, extra)| (OsString::from(bin), *extra));
+    shipped
+        .chain(on_path)
+        .find(|(bin, extra)| {
+            let mut args: Vec<&OsStr> = extra.iter().map(OsStr::new).collect();
+            args.extend([OsStr::new("-c"), OsStr::new(VERSION_CHECK)]);
+            tool_responds(bin, &args)
+        })
+        .map(|(bin, extra)| (PathBuf::from(bin), extra))
         .context("Python 3.10+ not found on PATH (required for mission generation during setup)")
 }
 
@@ -279,7 +294,7 @@ pub fn run_setup(
     let launcher_exe = std::env::current_exe().context("locating launcher executable")?;
 
     check_ffmpeg()?;
-    let (python_bin, python_extra) = find_python()?;
+    let (python_bin, python_extra) = find_python(&paths.tools_dirs())?;
 
     let ctx = ExecCtx {
         bake_bin,
@@ -376,6 +391,7 @@ pub fn run_setup(
         &missions_dir,
         &temp.dir,
     )?;
+    paths.record_built_from(&base_game_bin)?;
 
     // Drop temp workspace explicitly so cleanup errors (if any) happen before "Setup complete".
     drop(temp);

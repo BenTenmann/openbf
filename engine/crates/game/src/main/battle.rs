@@ -177,6 +177,23 @@ fn team_templates(
                 }
             }
             game::droideka::install(&mut rosters, &scene.dir, &scene.manifest.source_game);
+            // Galactic Conquest: keep only classes unlocked by each faction.
+            if let Some(gc_mods) = b.gc.as_ref() {
+                for roster in rosters.iter_mut() {
+                    if roster.classes.len() > 1 {
+                        let faction = roster.faction.clone();
+                        let filtered: Vec<_> = roster
+                            .classes
+                            .iter()
+                            .filter(|c| gc_mods.allows_class(&faction, &c.class))
+                            .cloned()
+                            .collect();
+                        if !filtered.is_empty() {
+                            roster.classes = filtered;
+                        }
+                    }
+                }
+            }
             // One `Sim::weapon_classes` index per weapon NAME (a Vec scan —
             // the sim never iterates a hash map), and the per-team class
             // TABLE the AI mix and the spawn-select both read.
@@ -251,6 +268,13 @@ fn team_templates(
                     rules.unlock = core::sim::heroes::HeroUnlock::Points(i32::MAX);
                     rules.respawn_ticks = None;
                     rules.ai_candidates = false;
+                } else if b
+                    .gc
+                    .as_ref()
+                    .is_some_and(|g| g.teams.iter().any(|t| t.force_hero))
+                {
+                    // Galactic Conquest Leader bonus unlocks heroes immediately.
+                    rules.unlock = core::sim::heroes::HeroUnlock::Points(0);
                 }
                 game::heroes::install_with(sim, hero_classes, rules);
             }
@@ -280,8 +304,16 @@ fn team_templates(
 /// the headless tools and the golden scenes keep the auto-accept spawn. The
 /// screens stand over the mission's camera shots until the first spawn (card SSELB,
 /// `game::spawn_backdrop`).
-pub(super) fn open_spawn_screens(walk: &mut WalkSim, mission: Option<&game::mission::MissionDef>) {
-    let side_choice = mission.map_or(true, |m| m.allows_side_select());
+///
+/// A Galactic Conquest battle (`gc`) has no side select either: the campaign
+/// already decided who fights for whom, so the screens open on the spawn map
+/// of the player's team, as a campaign mission's do.
+pub(super) fn open_spawn_screens(
+    walk: &mut WalkSim,
+    mission: Option<&game::mission::MissionDef>,
+    gc: bool,
+) {
+    let side_choice = !gc && mission.is_none_or(|m| m.allows_side_select());
     if !walk.sim.open_spawn_screens(0, side_choice) {
         eprintln!("spawn screens: slot 0 holds no live unit; the respawn stays automatic");
         return;
@@ -431,7 +463,7 @@ pub(super) fn make_walk_with_counts(
     } else {
         defaults.map(|d| d.scaled(team_pct, b.ticket_pct))
     };
-    let tickets = if b.tickets_set {
+    let mut tickets = if b.tickets_set {
         [b.tickets; 2]
     } else if let Some(d) = resolved.filter(|_| b.xl) {
         // XL's spawn capacity: its own team sizes, never the mission's tickets.
@@ -458,6 +490,21 @@ pub(super) fn make_walk_with_counts(
             .map_or([b.tickets; 2], |m| m.tickets())
             .map(|n| core::sim::scale_reinforcements(n, b.ticket_pct))
     };
+    if let Some(gc_mods) = b.gc.as_ref() {
+        let factions = b
+            .teams
+            .as_ref()
+            .map(|t| [t[0].as_str(), t[1].as_str()])
+            .unwrap_or_else(|| game::roster::default_factions(&scene.manifest.source_game));
+        for t in 0..2 {
+            let bonus = gc_mods
+                .for_faction(factions[t])
+                .map_or(0, |m| m.ticket_bonus_pct);
+            if bonus > 0 {
+                tickets[t] = (tickets[t].saturating_mul((100 + bonus) as u32) / 100).max(1);
+            }
+        }
+    }
     sim.battle = core::battle::Battle::new(tickets);
     if let Some(c) = b.mission.as_ref().and_then(|m| m.campaign.as_ref()) {
         use core::fmath::FloatExt;
@@ -1598,6 +1645,7 @@ mod tests {
             netplay_rows: false,
             opening_humans: [0; 2],
             score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+            gc: None,
         };
         let mut walk = make_walk(&scene, &setup).unwrap();
         assert_eq!(walk.vehicle_classes, ["fixture_dish"]);
@@ -1663,6 +1711,7 @@ mod tests {
             netplay_rows: false,
             opening_humans: [0; 2],
             score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+            gc: None,
         };
         // Resolve missions independently of the bake location.
         setup.mission = Some(
@@ -1819,6 +1868,7 @@ mod tests {
                 netplay_rows: false,
                 opening_humans: [0; 2],
                 score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+                gc: None,
             };
             walks.push(make_walk(&scene, &setup).unwrap());
         }

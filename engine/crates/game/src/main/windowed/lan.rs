@@ -465,6 +465,113 @@ impl NetplaySession {
         self.seat_humans(setup, profile)
     }
 
+    /// The host's round for a network Galactic Conquest battle
+    /// ([`RoundSetup::galactic_conquest`]): this session's players, its
+    /// cheat and award policies, its place in the playlist.
+    pub fn host_gc_setup(
+        &self,
+        state: &game::gc::GcState,
+        battle: &game::gc::GcPendingBattle,
+        missions_dir: &std::path::Path,
+        session: &ui::shell::SessionOptions,
+        profile: &game::profile::Profile,
+        pos: u32,
+    ) -> RoundSetup {
+        let host = (0, self.profile.name.clone(), self.current_profile(profile));
+        let players = std::iter::once(host)
+            .chain(
+                self.peer
+                    .guests()
+                    .iter()
+                    .map(|(slot, g)| (*slot, g.name.clone(), g.profile.clone())),
+            )
+            .collect();
+        let mut setup =
+            RoundSetup::galactic_conquest(state, battle, missions_dir, session, profile, players);
+        setup.playlist_pos = pos;
+        setup.cheat_policy = self.args.cheats;
+        setup.awards = self.lobby.awards;
+        setup
+    }
+
+    /// Guest → Host: send a Galactic Conquest strategic action in the
+    /// lobby, made on campaign revision `seen`.
+    pub fn send_gc_action(&mut self, action: game::gc::GcAction, seen: u64) {
+        self.peer
+            .request(&mut self.link, &GameRequest::GcAction { action, seen });
+    }
+
+    /// Guest → Host: take a side in the campaign (`None`: leave it).
+    pub fn send_gc_seat(&mut self, side: Option<game::gc::GcFaction>) {
+        self.peer
+            .request(&mut self.link, &GameRequest::GcSeat(side));
+    }
+
+    /// The host seats every player in the lobby whose name is away from the
+    /// campaign back on their side (a rejoin, or a resumed save's players).
+    pub fn host_gc_rejoin(&mut self) {
+        if !self.is_host() {
+            return;
+        }
+        let Some(st) = self.lobby.gc.as_ref().and_then(|g| g.state.as_ref()) else {
+            return;
+        };
+        if st.away.is_empty() {
+            return;
+        }
+        let back: Vec<(u8, String)> = self
+            .peer
+            .guests()
+            .iter()
+            .filter(|(slot, g)| !st.is_seated(**slot) && st.away.iter().any(|a| a.name == g.name))
+            .map(|(slot, g)| (*slot, g.name.clone()))
+            .collect();
+        for (slot, name) in back {
+            self.host_gc_change(slot, |st, _| {
+                st.rejoin(slot, &name);
+                Ok(())
+            });
+        }
+    }
+
+    /// The host's campaign, when Galactic Conquest is open in the lobby.
+    fn host_campaign(&mut self) -> Option<&mut super::front::gc::GcScreen> {
+        if !self.is_host() {
+            return None;
+        }
+        self.lobby.gc.as_mut().filter(|gc| gc.state.is_some())
+    }
+
+    /// The host applies `change` to its campaign for guest `slot`, then lets
+    /// the AI move a side nobody sits on and saves; a refusal goes back to
+    /// that guest alone ([`GameNotice::GcRefused`]) and to the log.
+    fn host_gc_change(
+        &mut self,
+        slot: u8,
+        change: impl FnOnce(&mut game::gc::GcState, &str) -> Result<(), String>,
+    ) {
+        let name = self.name_of(slot);
+        let Some(gc) = self.host_campaign() else {
+            return;
+        };
+        let st = gc.state.as_mut().expect("a campaign");
+        match change(st, &name) {
+            Ok(()) => {
+                if st.is_ai_turn() {
+                    st.run_ai_turn();
+                }
+                gc.autosave();
+            }
+            Err(msg) => {
+                println!("lan: refused {name}'s Galactic Conquest move: {msg}");
+                self.link.host(HostCommand::Notice {
+                    slot: Some(slot),
+                    data: GameNotice::GcRefused(msg).encode(),
+                });
+            }
+        }
+    }
+
     pub(super) fn current_profile(&self, profile: &game::profile::Profile) -> PlayerProfile {
         let mut current = PlayerProfile::from_profile(profile);
         current.name.clone_from(&self.profile.name);
@@ -528,6 +635,7 @@ impl NetplaySession {
                 game::netplay::lobby::digest_mismatch_text(&map, &groups, &self.lobby.groups),
             ),
             GameNotice::BackToLobby(text) => Some(text),
+            GameNotice::GcRefused(_) => None,
         }
     }
 
@@ -691,6 +799,11 @@ impl NetplaySession {
                 Notice::PlayerLeft { slot, reason } => {
                     let (t, name) = (self.now_s(), self.name_of(slot));
                     log(&self.diag.left(t, slot, &name, reason));
+                    // Their side waits for them, unless a partner sits there.
+                    self.host_gc_change(slot, |st, _| {
+                        st.step_away(slot);
+                        Ok(())
+                    });
                     out.push(NetAction::Line(format!(
                         "{name} {}",
                         Self::left_text(reason)
@@ -750,7 +863,12 @@ impl NetplaySession {
                 }
                 Notice::Lobby(bytes) => self.lobby.receive(&bytes),
                 Notice::Message(bytes) => {
-                    if let Some(text) = self.game_notice(&bytes) {
+                    if let Some(GameNotice::GcRefused(text)) = GameNotice::decode(&bytes) {
+                        // The galaxy map stays up; the refusal is said on it.
+                        if let Some(gc) = self.lobby.gc.as_mut() {
+                            gc.notify(text);
+                        }
+                    } else if let Some(text) = self.game_notice(&bytes) {
                         out.push(NetAction::ToLobby(text));
                     }
                 }
@@ -824,6 +942,17 @@ impl NetplaySession {
                     };
                     self.lobby.say(line.clone());
                     out.push(NetAction::Line(line));
+                }
+                // In arrival order: a move for the side the guest sits on,
+                // refused off its turn ([`game::gc::GcState::actor_for`]).
+                Notice::GcAction { slot, action, seen } => {
+                    self.host_gc_change(slot, |st, _| st.apply_for(slot, seen, action));
+                }
+                Notice::GcSeat { slot, side } => {
+                    self.host_gc_change(slot, |st, name| {
+                        st.seat(slot, name, side);
+                        Ok(())
+                    });
                 }
                 Notice::Refused { slot, why } => out.push(NetAction::Line(format!(
                     "{}'s request was refused ({why:?})",

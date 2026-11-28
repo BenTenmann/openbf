@@ -43,6 +43,8 @@ pub(super) struct RoundJob {
     pub net: Option<(game::netplay::RoundSetup, u8)>,
     /// Index into `ui::campaign::RISE_OF_THE_EMPIRE` when launching a campaign mission.
     pub campaign_index: Option<usize>,
+    /// Optional Galactic Conquest battle modifiers (solo battle).
+    pub gc: Option<game::gc::GcBattleMods>,
 }
 
 /// The CPU-only battle resources the event thread used to load after the
@@ -94,7 +96,7 @@ impl RoundJob {
                 Ok((setup, walk))
             }
             None => {
-                let setup = shell_setup(
+                let mut setup = shell_setup(
                     &self.missions_dir,
                     &self.assets_dir,
                     &self.name,
@@ -104,6 +106,7 @@ impl RoundJob {
                     self.seed,
                     self.difficulty,
                 )?;
+                setup.gc = self.gc.clone();
                 let walk = super::make_walk(scene, &setup)?;
                 Ok((setup, walk))
             }
@@ -235,6 +238,7 @@ mod tests {
             difficulty: core::skill::Difficulty::Normal,
             net,
             campaign_index: None,
+            gc: None,
         }
     }
 

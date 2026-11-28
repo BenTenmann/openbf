@@ -109,6 +109,15 @@ pub enum GameRequest {
     /// The guest left round `round_id` for the lobby on its own: the host
     /// benches it so neither the load barrier nor a seat waits for it.
     LeftRound { round_id: u32, why: LeftWhy },
+    /// A guest's Galactic Conquest action, for the side it sits on, made on
+    /// campaign revision `seen` (`GcState::apply_for`).
+    GcAction {
+        action: crate::gc::GcAction,
+        seen: u64,
+    },
+    /// A guest takes a side in the host's Galactic Conquest campaign
+    /// (`None`: leaves it), as the console's sides screen.
+    GcSeat(Option<crate::gc::GcFaction>),
 }
 
 /// Why a guest left a round on its own ([`GameRequest::LeftRound`]).
@@ -146,8 +155,9 @@ pub enum Refusal {
 
 /// The command a guest's request becomes, or why not (module rules).
 pub fn validate_request(slot: u8, req: &GameRequest, policy: u32) -> Result<GameCommand, Refusal> {
-    match *req {
+    match req {
         GameRequest::CheatToggle { id, on } => {
+            let (id, on) = (*id, *on);
             if id >= CHEAT_COUNT {
                 return Err(Refusal::UnknownCheat);
             }
@@ -156,7 +166,10 @@ pub fn validate_request(slot: u8, req: &GameRequest, policy: u32) -> Result<Game
             }
             Ok(GameCommand::SetSlotCheat { slot, id, on })
         }
-        GameRequest::Built { .. } | GameRequest::LeftRound { .. } => Err(Refusal::NotACommand),
+        GameRequest::Built { .. }
+        | GameRequest::LeftRound { .. }
+        | GameRequest::GcAction { .. }
+        | GameRequest::GcSeat(_) => Err(Refusal::NotACommand),
     }
 }
 

@@ -1267,7 +1267,7 @@ pub fn damage_effects(db: &ClassDb, class: &str) -> Vec<DamageEffect> {
         .is_some_and(|base| FLYER_BASES.contains(&base));
     for def in db.chain(class).into_iter().rev() {
         let mut own: Vec<Option<usize>> = Vec::new();
-        for (scope, k, v) in scoped(def) {
+        for (scope, k, v) in effects_beside_starts(scoped(def)) {
             if scope != Scope::Body && !portable && !flyer {
                 continue;
             }
@@ -1306,6 +1306,76 @@ pub fn damage_effects(db: &ClassDb, class: &str) -> Vec<DamageEffect> {
     }
     slots.retain(|s| !s.effect.is_empty());
     slots
+}
+
+/// `[ours]` A class's damage rows with each `DamageEffect` (and the
+/// `DamageEffectScale` after it) back beside its `DamageStartPercent`.
+///
+/// The PC game's munged classes (the Steam bake) list every `DamageEffect` /
+/// `DamageEffectScale` row after the class's other rows: the Republic
+/// fighter tank's six Starts (with their Stop, InheritVelocity and
+/// AttachPoint) and then its six Effects, the space command room's shield
+/// generator (`cis_fedcruiser_commandroom_SG_blender`) seven Starts from
+/// 100 % down and then `spa_sfx_blender` (its whole glass tube) and
+/// `spa_sfx_blender_destruct1`-`6`. Read in that order, the slot rule of
+/// [`damage_effects`] (a Start reuses the first slot with no effect yet)
+/// keeps one slot, the last effect at the last Start's band: no tube on a
+/// healthy generator, one flame on a fighter. So when every Effect row
+/// follows the last Start, the k-th Effect goes with the k-th Start; rows
+/// already interleaved, and Effects beyond the Starts, stay where they are.
+/// trace: the PC class setter's handling of the moved rows, against a PC
+/// frame of a healthy and a damaged generator.
+fn effects_beside_starts(rows: Vec<(Scope, u32, &str)>) -> Vec<(Scope, u32, &str)> {
+    let (start, effect, scale) = (
+        h("DamageStartPercent"),
+        h("DamageEffect"),
+        h("DamageEffectScale"),
+    );
+    let starts: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].1 == start).collect();
+    let effects: Vec<usize> = (0..rows.len()).filter(|&i| rows[i].1 == effect).collect();
+    let (Some(&last_start), Some(&first_effect)) = (starts.last(), effects.first()) else {
+        return rows;
+    };
+    if first_effect < last_start {
+        return rows;
+    }
+    // Each moved Effect with the Scale row right after it, if any.
+    let moved: Vec<Vec<usize>> = effects
+        .iter()
+        .take(starts.len())
+        .map(|&e| {
+            let mut group = vec![e];
+            if rows.get(e + 1).is_some_and(|r| r.1 == scale) {
+                group.push(e + 1);
+            }
+            group
+        })
+        .collect();
+    let taken: std::collections::HashSet<usize> = moved.iter().flatten().copied().collect();
+    let mut out = Vec::with_capacity(rows.len());
+    let mut next = 0;
+    for (i, row) in rows.iter().enumerate() {
+        // A Start closes the previous Start's group: its Effect goes first.
+        if row.1 == start && next > 0 {
+            if let Some(group) = moved.get(next - 1) {
+                out.extend(group.iter().map(|&j| rows[j]));
+            }
+        }
+        if i == first_effect {
+            // The last Start's group ends where the moved rows began.
+            if let Some(group) = moved.get(next - 1) {
+                out.extend(group.iter().map(|&j| rows[j]));
+            }
+            next = usize::MAX;
+        }
+        if row.1 == start && next != usize::MAX {
+            next += 1;
+        }
+        if !taken.contains(&i) {
+            out.push(*row);
+        }
+    }
+    out
 }
 
 /// One damage row other than `DamageStartPercent` into slot `s`.

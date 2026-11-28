@@ -110,6 +110,9 @@ pub enum GameNotice {
     },
     /// Back to the lobby with this line (no copy of the map in play...).
     BackToLobby(String),
+    /// The host refused this guest's Galactic Conquest move or side choice,
+    /// with why: shown on the guest's galaxy map, which stays up.
+    GcRefused(String),
 }
 
 impl GameNotice {
@@ -282,6 +285,10 @@ pub struct LobbyState {
     pub roster: Vec<LobbyPlayer>,
     /// The latest lobby message (an entry removed, a player benched).
     pub message: Option<String>,
+    /// Active multiplayer Galactic Conquest campaign state, when the host
+    /// opened Galactic Conquest in the lobby.
+    #[serde(default)]
+    pub gc: Option<crate::gc::GcState>,
 }
 
 const STATES: [State; 5] = [
@@ -352,6 +359,7 @@ impl LobbyState {
             max_players: 0,
             roster: Vec::new(),
             message: None,
+            gc: None,
         }
     }
 

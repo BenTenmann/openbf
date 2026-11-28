@@ -420,6 +420,17 @@ fn main() -> Result<()> {
             println!("baked the terrain light texture -> {}/{name}.ktx2", args[3]);
             Ok(())
         }
+        Some("gc-art") if args.len() == 4 => {
+            // <SHELL.LVL> <out>
+            let names = bake::shell::bake_gc_art(&ci(&args[2]), &args[3])?;
+            println!(
+                "baked {} of {} Galactic Conquest sprites -> {}/shell/textures",
+                names.len(),
+                bake::shell::GC_TEXTURES.len() + 1,
+                args[3]
+            );
+            Ok(())
+        }
         Some("shell") if args.len() == 7 || (args.len() >= 10 && args[7] == "--campaign") => {
             // <SHELL.LVL> <MOVIES/SHELL.MVS> <SOUND/SHELL.LVL> <CORE.LVL> <out>
             // [--campaign <INSHELL.LVL> <MOVIE_OR_DISC>...]
@@ -609,6 +620,7 @@ fn main() -> Result<()> {
                  \x20 bake sounds     <sound.lvl>  <mapdir> [CORE.LVL] [--donor-bnk <bnk>]  sample banks + snd_ props\n\
                  \x20 bake map-icons  <outdir> <side.lvl>...      class-authored minimap sheets\n\
                  \x20 bake xbox-icons <xbox common.lvl> <outdir>  the original Xbox pad's button icons\n\
+                 \x20 bake gc-art    <SHELL.LVL> <outdir>         Galactic Conquest map sprites into <outdir>/shell\n\
                  \x20 bake shell     <SHELL.LVL> <SHELL.MVS> <SOUND/SHELL.LVL> <CORE.LVL> <outdir>  BF2 shell logo, menu movie, music\n\
                  \x20 bake sound-names <classes dir> <lua roots> <mapdir>...  names.ron\n\
                  \x20 bake global-sound <lvl[,lvl]> <outdir> [ref.lvl,...]  stream VO to OGG\n\

@@ -147,8 +147,8 @@ impl Renderer {
             _pad_water_fog: [0.0; 2],
             character_ambient: self.lighting.character_ambient.unwrap_or([0.0; 3]),
             character_ambient_on: f32::from(u8::from(self.lighting.character_ambient.is_some())),
-            iface_dir: iface_dir(camera).to_array(),
-            _pad11: 0.0,
+            iface_dir: iface_dir(camera, self.iface_light.map(|(_, d)| d)).to_array(),
+            iface_ambient: self.iface_light.map_or(crate::IFACE_AMBIENT, |(a, _)| a),
             iface_view_proj: iface_view_proj.to_cols_array_2d(),
         };
         self.queue
@@ -1401,7 +1401,16 @@ impl Renderer {
         if let Some(t) = &mut timer {
             t.resolve(&mut encoder);
         }
+        let snapshot = match (&frame, self.snapshot.take()) {
+            (Some(f), Some(path)) => Some((self.queue_snapshot(&mut encoder, &f.texture), path)),
+            _ => None,
+        };
         self.queue.submit([encoder.finish()]);
+        if let Some((pending, path)) = snapshot {
+            if let Err(e) = self.finish_snapshot(pending, &path) {
+                eprintln!("snapshot {}: {e}", path.display());
+            }
+        }
         self.shadows.clear();
         if let Some(mut t) = timer {
             t.submitted();

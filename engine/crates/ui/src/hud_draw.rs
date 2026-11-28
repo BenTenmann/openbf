@@ -23,6 +23,8 @@ use std::collections::HashMap;
 
 #[path = "campaign_map.rs"]
 pub mod campaign;
+#[path = "gc_draw.rs"]
+pub mod gc;
 #[path = "hud_text.rs"]
 mod text;
 

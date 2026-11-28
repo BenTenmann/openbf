@@ -131,6 +131,7 @@ pub(super) fn shell_setup(
         } else {
             session.ass_score.max(0) as u32
         },
+        gc: None,
     };
     Ok(setup)
 }
@@ -166,6 +167,7 @@ pub(super) fn battle_setup(
     // opening wave counts every round-start human, not only slot 0.
     setup.netplay_rows = true;
     setup.opening_humans = game::netplay::joining_humans(round, setup.player_team);
+    setup.gc = round.gc.clone();
     Ok(setup)
 }
 
@@ -181,7 +183,7 @@ pub(super) fn build_round(
     round.env.check_local()?;
     let setup = battle_setup(round, missions_dir, assets_dir)?;
     let mut walk = super::battle::make_walk(scene, &setup)?;
-    super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref());
+    super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref(), setup.gc.is_some());
     walk.local_slot = local_slot;
     game::netplay::install_humans(&mut walk, round)?;
     Ok(walk)
@@ -237,6 +239,7 @@ pub(super) fn campaign_setup(
         netplay_rows: false,
         opening_humans: [0; 2],
         score_limit: 0,
+        gc: None,
     })
 }
 
@@ -828,7 +831,11 @@ mod tests {
         let setup = campaign_setup(missions, assets, entry, 42, core::skill::Difficulty::Normal)
             .expect("myg1c setup");
         let mut walk = super::super::battle::make_walk(&scene, &setup).expect("walk");
-        super::super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref());
+        super::super::battle::open_spawn_screens(
+            &mut walk,
+            setup.mission.as_ref(),
+            setup.gc.is_some(),
+        );
         let route = [
             glam::Vec3::new(-123.0, 0.0, 299.0),
             glam::Vec3::new(-80.0, 0.0, 231.0),

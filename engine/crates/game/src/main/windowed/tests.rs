@@ -28,6 +28,7 @@ pub(super) fn setup(cap: Option<u32>) -> BattleSetup {
         netplay_rows: false,
         opening_humans: [0; 2],
         score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+        gc: None,
     }
 }
 
@@ -745,7 +746,7 @@ fn bespin_platforms_initial_spawn_pages_use_each_selection_once() {
         setup.player_team = mission.player_team;
         let mut walk = super::super::battle::make_walk(&scene, &setup).unwrap();
         let mut feed = game::event_feed::EventFeed::for_walk(&assets, "bf1", &walk);
-        super::super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref());
+        super::super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref(), false);
         assert!(matches!(
             super::super::battle::hud_model(&walk, &mut feed, 16.0 / 9.0).spawn,
             Some(SpawnPage::Side { .. })
@@ -1128,7 +1129,7 @@ fn campaign_relaunch_preserves_class_whitelist_and_side_rules() {
         )
         .expect("campaign setup");
         let mut walk = super::super::battle::make_walk(&scene, &setup).expect("make_walk");
-        super::super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref());
+        super::super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref(), false);
         assert_eq!(
             walk.sim.spawn_stage[0],
             core::sim::SpawnStage::Map,

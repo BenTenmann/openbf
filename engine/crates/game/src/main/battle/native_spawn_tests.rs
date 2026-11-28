@@ -46,6 +46,7 @@ fn load_from(
         dlc_heroes: false,
         netplay_rows: false,
         opening_humans: [0; 2],
+        gc: None,
     };
     make_walk(&scene, &setup).expect("ordinary Conquest fixture")
 }

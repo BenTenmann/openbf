@@ -646,7 +646,7 @@ fn capture_loading_overlap_and_setup() {
         control.sim.assist_intensity = a.profile.settings.assist_intensity;
         control.sim.assist_armed = a.profile.settings.aim_assist;
         control.sim.team_handicap_on = a.profile.settings.team_handicap_on;
-        super::super::super::battle::open_spawn_screens(&mut control, a.setup.mission.as_ref());
+        super::super::super::battle::open_spawn_screens(&mut control, a.setup.mission.as_ref(), false);
         assert_eq!(
             control.sim.hash(),
             hash,

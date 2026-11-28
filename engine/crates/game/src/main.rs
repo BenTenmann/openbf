@@ -160,6 +160,17 @@
 //!                                 player (card HITCH; default off)
 //!   OPENBF_QUIT_AT=<seconds>      dev mode, windowed: quit when the battle
 //!                                 clock reaches it (default never)
+//!   OPENBF_SNAPSHOT=<out.png>     dev mode, the shell: write one frame
+//!                                 OPENBF_SNAPSHOT_AT seconds in (default 8),
+//!                                 then quit
+//!   OPENBF_GC_SCENARIO=<n>        dev mode, the shell: open a new solo
+//!                                 Galactic Conquest campaign of scenario n;
+//!                                 OPENBF_GC_ZOOM=1|2, OPENBF_GC_CARRY=1 and
+//!                                 OPENBF_GC_POPUP=menu|bonus|units|help|
+//!                                 summary|battle|victory|picker|seat|card
+//!                                 set up its first frame (seat: as a network
+//!                                 guest with no side; card: a battle's card
+//!                                 choice)
 //!   OPENBF_FRAME_RECORD=0         no frame-time record in dev mode (default on;
 //!                                 game::frame_profile)
 //!   OPENBF_LOD=0|ps2              far-scene LOWD switch: 0 = off, ps2 = the
@@ -194,6 +205,9 @@ mod battle;
 mod desync_report;
 #[path = "main/desync_spawns.rs"]
 mod desync_spawns;
+#[cfg(test)]
+#[path = "main/gc_net_tests.rs"]
+mod gc_net_tests;
 #[path = "main/hero_census.rs"]
 mod hero_census;
 #[path = "main/headless.rs"]
@@ -707,6 +721,8 @@ struct BattleSetup {
     /// `[0; 2]` for single player.
     opening_humans: [u8; 2],
     score_limit: u32,
+    /// Optional Galactic Conquest battle modifiers (class unlocks, bonuses).
+    gc: Option<game::gc::GcBattleMods>,
 }
 
 /// A path's last component as text.
@@ -793,6 +809,7 @@ impl BattleSetup {
                     .map(|p| p.join("classes"))
                     .unwrap_or_else(|| PathBuf::from("classes"))
             }),
+            gc: None,
         })
     }
 }

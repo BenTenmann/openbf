@@ -96,6 +96,8 @@ pub(super) struct Lobby {
     /// The roster panel's pad and key state (issue #168): open or closed,
     /// and the row the pad is on while the list holds the input.
     pub roster_nav: ui::lobby::RosterNav,
+    /// Multiplayer Galactic Conquest strategy screen (Co-op or 1v1 Versus).
+    pub gc: Option<super::front::gc::GcScreen>,
 }
 
 impl Default for Lobby {
@@ -127,6 +129,7 @@ impl Default for Lobby {
             awards: true,
             over_panel: false,
             roster_nav: Default::default(),
+            gc: None,
         }
     }
 }
@@ -849,9 +852,21 @@ impl App {
 
     /// The round's end screens were left (LAN §4.8): to the lobby, ready.
     pub(super) fn net_round_finished(&mut self) {
+        let gc_end = self.walk.as_ref().and_then(|(w, _)| super::gc_round_end(w));
         self.net_to_lobby(None);
         if let Some(n) = self.netplay.as_mut() {
             if n.is_host() {
+                if let (Some(end), Some(gc)) = (gc_end, n.lobby.gc.as_mut()) {
+                    if let Some(st) = gc.state.as_mut() {
+                        if let Some(winner) = st.battle_winner(end.as_deref()) {
+                            st.resolve_battle(winner);
+                            if st.is_ai_turn() {
+                                st.run_ai_turn();
+                            }
+                            gc.autosave();
+                        }
+                    }
+                }
                 if !matches!(n.lobby.phase, LobbyPhase::Results { .. }) {
                     n.round_decided();
                 }
@@ -965,8 +980,9 @@ impl App {
             self.host_lobby_restrict();
             let n = self.netplay.as_mut().expect("session");
             let choosing = n.lobby.phase == LobbyPhase::Choosing;
+            let gc_open = n.lobby.gc.is_some();
             let mut ia = n.lobby.ia.take().expect("setup screen");
-            let command = if choosing {
+            let command = if choosing && !gc_open {
                 self.step_instant(
                     front.view.as_ref(),
                     &mut ia,
@@ -1027,9 +1043,24 @@ impl App {
         } else {
             // A guest: the host's screen, read-only; only Back (leave) and
             // the player list (taken above).
+            let (me, my_name) = (n.peer.local_slot, n.profile.name.clone());
             let lobby = &mut n.lobby;
             if lobby.state_new {
                 lobby.state_new = false;
+                let gc_sync = lobby.state.as_ref().and_then(|s| s.gc.clone());
+                match gc_sync {
+                    Some(gc_state) => {
+                        super::front::gc::GcScreen::sync_mp_guest(
+                            &mut lobby.gc,
+                            gc_state,
+                            me,
+                            &my_name,
+                        );
+                    }
+                    None => {
+                        lobby.gc = None;
+                    }
+                }
                 if let (Some(s), Some(ia)) = (lobby.state.as_ref(), lobby.ia.as_mut()) {
                     let missing = s.apply_to(ia, &lobby.full);
                     if !missing.is_empty() && !lobby.missing_said {
@@ -1057,7 +1088,7 @@ impl App {
                     });
                 }
             }
-            if input.back {
+            if input.back && n.lobby.gc.is_none() {
                 front.menus.cues.play(MenuSound::Exit);
                 leave = true;
             }
@@ -1075,8 +1106,16 @@ impl App {
             }
             front = self.front.take().expect("front");
         }
+        if let Some(n) = self.netplay.as_mut() {
+            n.host_gc_rejoin();
+        }
         self.host_publish();
-        self.draw_lobby(&mut front, dt)?;
+        let gc_input = super::front::gc::GcInput {
+            edges,
+            pointer,
+            wheel,
+        };
+        self.draw_lobby(&mut front, gc_input, dt)?;
         front.play_cues(self.audio.as_mut(), dt);
         self.step_shell_music(&mut front, dt);
         self.front = Some(front);
@@ -1208,6 +1247,7 @@ impl App {
         s.max_players = n.lobby.max_players;
         s.roster = host_roster(n);
         s.message = n.lobby.lines.back().map(|(l, _)| l.clone());
+        s.gc = n.lobby.gc.as_ref().and_then(|g| g.state.clone());
         let bytes = s.encode();
         if bytes != n.lobby.sent {
             n.lobby.sent = bytes.clone();
@@ -1241,7 +1281,12 @@ impl App {
 
     /// Draws the lobby: the setup screen (or the waiting line), the roster
     /// and the status.
-    fn draw_lobby(&mut self, front: &mut FrontShell, dt: f32) -> Result<()> {
+    fn draw_lobby(
+        &mut self,
+        front: &mut FrontShell,
+        gc_input: super::front::gc::GcInput,
+        dt: f32,
+    ) -> Result<()> {
         let prompts = ui::lobby::RosterPrompts::of(&self.current_icons());
         let Some(n) = self.netplay.as_mut() else {
             return Ok(());
@@ -1297,30 +1342,75 @@ impl App {
         let mut kicked = None;
         let mut over_panel = false;
         let mut nav = n.lobby.roster_nav;
+        let choosing = matches!(phase, Some(LobbyPhase::Choosing));
+        let gc_active = choosing && n.lobby.gc.is_some();
+        let mut open_mp_gc = false;
+        let mut gc_screen = if gc_active { n.lobby.gc.take() } else { None };
+        let gc_outcome = match gc_screen.as_mut() {
+            Some(gc) => {
+                let boxes = front
+                    .view
+                    .as_ref()
+                    .map(|v| v.boxes_in(ui::hud_draw::gc::BOX_HELP..ui::hud_draw::gc::BOX_TAB + 16))
+                    .unwrap_or_default();
+                gc.step(&gc_input, &boxes, dt)
+            }
+            None => super::front::gc::GcUiOutcome::None,
+        };
         if let (Some(r), Some(overlay), Some(window)) =
             (&mut self.renderer, &mut self.overlay, &self.window)
         {
             let (w, h) = r.size();
-            if let Some(v) = front.view.as_mut() {
-                match ia.as_ref() {
-                    Some(ia) => {
-                        let shown = has_movie && ia.page != ui::shell::Page::Missions;
-                        v.update_instant(&front.menus, ia, shown, [w, h]);
-                    }
-                    None => {
-                        front.menus.covered = true;
-                        v.update_shell(&front.menus, has_movie, [w, h]);
+            if !gc_active {
+                if let Some(v) = front.view.as_mut() {
+                    match ia.as_ref() {
+                        Some(ia) => {
+                            let shown = has_movie && ia.page != ui::shell::Page::Missions;
+                            v.update_instant(&front.menus, ia, shown, [w, h]);
+                        }
+                        None => {
+                            front.menus.covered = true;
+                            v.update_shell(&front.menus, has_movie, [w, h]);
+                        }
                     }
                 }
             }
-            let paint = overlay.begin(window, |ctx| {
-                if let Some(t) = &status {
-                    ui::lobby::draw_status(ctx, t);
+            let (cam, planet_draws, skinned) = if let Some(gc) = gc_screen.as_mut() {
+                let res = super::front::campaign::planet_for_gc(front, gc, &self.assets_dir, r, dt);
+                let size = [w as f32, h as f32];
+                let page = gc.page(&res.0, size, &self.profile.name, &self.assets_dir);
+                if let Some(v) = front.view.as_mut() {
+                    v.update_gc(&page, [w, h]);
                 }
-                if phase.is_some() {
-                    kicked = ui::lobby::draw_roster(
-                        ctx, &title, &roster, host, &lines, &mut nav, &prompts,
-                    );
+                res
+            } else {
+                (Camera::default(), Vec::new(), Vec::new())
+            };
+            let paint = overlay.begin(window, |ctx| {
+                if host && choosing && !gc_active {
+                    ui::egui::Area::new(ui::egui::Id::new("mp_gc_toggle"))
+                        .anchor(ui::egui::Align2::LEFT_TOP, ui::egui::vec2(16.0, 14.0))
+                        .show(ctx, |ui| {
+                            if ui
+                                .add_sized(
+                                    [240.0, 32.0],
+                                    ui::egui::Button::new("GALACTIC CONQUEST"),
+                                )
+                                .clicked()
+                            {
+                                open_mp_gc = true;
+                            }
+                        });
+                }
+                if !gc_active {
+                    if let Some(t) = &status {
+                        ui::lobby::draw_status(ctx, t);
+                    }
+                    if phase.is_some() {
+                        kicked = ui::lobby::draw_roster(
+                            ctx, &title, &roster, host, &lines, &mut nav, &prompts,
+                        );
+                    }
                 }
                 if let Some(t) = &banner {
                     super::lan::draw_banner(ctx, t);
@@ -1328,9 +1418,10 @@ impl App {
                 over_panel = ctx.is_pointer_over_area();
             });
             let view = &mut front.view;
-            r.render_with_overlay(
-                &Camera::default(),
-                &[],
+            r.render_frame(
+                &cam,
+                &planet_draws,
+                &skinned,
                 [0.0, 0.0, 0.0, 1.0],
                 Some(&mut |dev, q, enc, target, size| {
                     if let Some(v) = view.as_mut() {
@@ -1340,14 +1431,91 @@ impl App {
                 }),
             )?;
         }
+        let mut launch_mp_gc: Option<(game::gc::GcState, game::gc::GcPendingBattle)> = None;
         if let Some(n) = self.netplay.as_mut() {
             n.lobby.over_panel = over_panel;
             n.lobby.roster_nav = nav;
             if let Some(slot) = kicked {
                 lobby_kick(n, slot);
             }
+            if let Some(gc) = gc_screen {
+                n.lobby.gc = Some(gc);
+            }
+            if open_mp_gc && host {
+                n.lobby.gc = Some(super::front::gc::GcScreen::open_mp_host(&n.profile.name));
+            }
+            match gc_outcome {
+                super::front::gc::GcUiOutcome::None => {}
+                super::front::gc::GcUiOutcome::CloseToShell => {
+                    if host {
+                        if let Some(mut gc) = n.lobby.gc.take() {
+                            gc.autosave();
+                        }
+                    }
+                }
+                super::front::gc::GcUiOutcome::MpAction { action, seen } => {
+                    n.send_gc_action(action, seen);
+                }
+                super::front::gc::GcUiOutcome::MpSeat(side) => {
+                    n.send_gc_seat(side);
+                }
+                super::front::gc::GcUiOutcome::LaunchBattle(battle) => {
+                    if host {
+                        if let Some(gc) = n.lobby.gc.as_mut() {
+                            gc.autosave();
+                            if let Some(st) = gc.state.clone() {
+                                launch_mp_gc = Some((st, battle));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((state, battle)) = launch_mp_gc {
+            self.host_start_gc_battle(state, battle);
         }
         Ok(())
+    }
+
+    /// Host launches a networked Galactic Conquest battle (Co-op or 1v1 Versus)
+    /// for all connected peers.
+    fn host_start_gc_battle(
+        &mut self,
+        state: game::gc::GcState,
+        battle: game::gc::GcPendingBattle,
+    ) {
+        let Some(n) = self.netplay.as_mut().filter(|n| n.is_host()) else {
+            return;
+        };
+        let session = n.lobby.ia.as_ref().map(|ia| ia.options).unwrap_or_default();
+        let pos = n.lobby.played;
+        n.lobby.played += 1;
+        let setup = n.host_gc_setup(
+            &state,
+            &battle,
+            &self.missions_dir,
+            &session,
+            &self.profile,
+            pos,
+        );
+        let label = game::gc::scenarios::planet_by_id(&battle.planet)
+            .map_or_else(|| battle.map.clone(), |p| p.name.to_owned());
+        let mode_english = match battle.kind {
+            game::gc::GcBattleKind::Ground => "Conquest",
+            game::gc::GcBattleKind::Space => "Space Assault",
+        };
+        n.lobby.phase = LobbyPhase::InRound(label.clone());
+        n.lobby.round_map = Some((battle.map.clone(), label.clone()));
+        n.lobby.round_mode = mode_english.to_owned();
+        n.lobby.ready.clear();
+        n.lobby.results_at = None;
+        self.session = session;
+        self.host_publish();
+        let n = self.netplay.as_mut().expect("session");
+        match n.host_start(&setup) {
+            Ok(setup) => self.net_load(setup),
+            Err(e) => n.lobby.say(format!("Cannot start {label}: {e:#}")),
+        }
     }
 }
 
@@ -1525,6 +1693,234 @@ pub(crate) mod tests {
                 .is_some_and(|s| s.roster.len() == 2)
         });
         (host, guest)
+    }
+
+    /// Galactic Conquest over UDP on this machine: the guest takes a side;
+    /// a move it made on a map the host has changed since is refused to it
+    /// alone, on its galaxy map (it stays in the lobby), and changes
+    /// nothing; made again on the map it now sees, it goes through.
+    #[test]
+    fn a_gc_guest_takes_a_side_and_a_stale_move_is_refused_to_it() {
+        use game::gc::{GcAction, GcFaction, GcSeat, GcState, STALE_MOVE};
+        let (mut host, mut guest) = lobby_pair();
+        let me = guest.netplay.as_ref().unwrap().peer.local_slot;
+        {
+            let seat = GcSeat {
+                slot: 0,
+                name: "host".into(),
+                side: GcFaction::Side0,
+            };
+            let mut gc =
+                super::super::front::gc::GcScreen::from_active(GcState::new(0, vec![seat], 1));
+            gc.mp_session = true;
+            gc.mp_is_host = true;
+            host.netplay.as_mut().unwrap().lobby.gc = Some(gc);
+        }
+        let host_state = |a: &App| {
+            a.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc.as_ref())
+                .and_then(|g| g.state.clone())
+        };
+        run(&mut host, &mut guest, |_, g| host_state(g).is_some());
+
+        guest
+            .netplay
+            .as_mut()
+            .unwrap()
+            .send_gc_seat(Some(GcFaction::Side1));
+        run(&mut host, &mut guest, |h, g| {
+            [h, g]
+                .iter()
+                .all(|a| host_state(a).is_some_and(|s| s.side_of(me) == Some(GcFaction::Side1)))
+        });
+
+        // The guest's copy before the host ends its turn.
+        let old = host_state(&guest).unwrap().revision;
+        {
+            let gc = host.netplay.as_mut().unwrap().lobby.gc.as_mut().unwrap();
+            let st = gc.state.as_mut().unwrap();
+            let seen = st.revision;
+            st.apply_for(0, seen, GcAction::EndTurn).unwrap();
+        }
+        run(&mut host, &mut guest, |_, g| {
+            host_state(g).is_some_and(|s| s.active_faction == GcFaction::Side1)
+        });
+
+        let n = guest.netplay.as_mut().unwrap();
+        n.send_gc_action(GcAction::EndTurn, old);
+        run(&mut host, &mut guest, |_, g| {
+            g.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc.as_ref())
+                .and_then(|gc| gc.notice())
+                == Some(STALE_MOVE)
+        });
+        assert!(matches!(guest.screen, Screen::Lobby), "the map stays up");
+        assert_eq!(
+            host_state(&host).unwrap().active_faction,
+            GcFaction::Side1,
+            "the stale End Turn changed nothing"
+        );
+
+        let now = host_state(&guest).unwrap().revision;
+        guest
+            .netplay
+            .as_mut()
+            .unwrap()
+            .send_gc_action(GcAction::EndTurn, now);
+        run(&mut host, &mut guest, |h, _| {
+            host_state(h).is_some_and(|s| s.active_faction == GcFaction::Side0)
+        });
+        for mut a in [host, guest] {
+            if let Some(n) = a.netplay.take() {
+                n.shutdown();
+            }
+        }
+    }
+
+    /// A battle over UDP on this machine: the guest's card for its side
+    /// reaches the host and readies that side, though sent on a map the
+    /// host's own move has since changed; the battle waits for the host's.
+    #[test]
+    fn a_gc_guests_card_readies_its_side_on_the_host() {
+        use game::gc::{GcAction, GcBonus, GcFaction, GcSeat, GcState};
+        let (mut host, mut guest) = lobby_pair();
+        let me = guest.netplay.as_ref().unwrap().peer.local_slot;
+        let mut st = GcState::new(
+            0,
+            vec![
+                GcSeat {
+                    slot: 0,
+                    name: "host".into(),
+                    side: GcFaction::Side0,
+                },
+                GcSeat {
+                    slot: me,
+                    name: "guest".into(),
+                    side: GcFaction::Side1,
+                },
+            ],
+            1,
+        );
+        st.owned_bonuses = [vec![GcBonus::Leader], vec![GcBonus::Garrison]];
+        let seen = st.revision;
+        let order = st
+            .fleets_of(GcFaction::Side0)
+            .iter()
+            .find_map(|f| {
+                st.valid_moves_for(f.id)
+                    .into_iter()
+                    .find(|p| {
+                        st.planet_owner(p) == Some(GcFaction::Side1)
+                            || st.fleet_at(p, GcFaction::Side1).is_some()
+                    })
+                    .map(|to| GcAction::MoveFleet {
+                        fleet_id: f.id,
+                        to_planet: to,
+                    })
+            })
+            .expect("an attack in reach");
+        st.apply_for(0, seen, order).unwrap();
+        let mut gc = super::super::front::gc::GcScreen::from_active(st);
+        gc.mp_session = true;
+        gc.mp_is_host = true;
+        host.netplay.as_mut().unwrap().lobby.gc = Some(gc);
+        let battle = |a: &App| {
+            a.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc.as_ref())
+                .and_then(|g| g.state.as_ref())
+                .and_then(|s| s.pending_battle.clone())
+        };
+        run(&mut host, &mut guest, |_, g| battle(g).is_some());
+
+        guest.netplay.as_mut().unwrap().send_gc_action(
+            GcAction::PlayCard {
+                side: GcFaction::Side1,
+                card: Some(GcBonus::Garrison),
+            },
+            seen,
+        );
+        run(&mut host, &mut guest, |h, g| {
+            [h, g].iter().all(|a| {
+                battle(a).is_some_and(|b| {
+                    b.ready == [false, true] && b.bonuses[1] == Some(GcBonus::Garrison)
+                })
+            })
+        });
+        assert!(
+            matches!(host.screen, Screen::Lobby),
+            "waiting for the host's card"
+        );
+        for mut a in [host, guest] {
+            if let Some(n) = a.netplay.take() {
+                n.shutdown();
+            }
+        }
+    }
+
+    /// A resumed campaign over UDP on this machine: the guest the save
+    /// knows by name sits on its side again as soon as it is in the lobby,
+    /// whatever its slot; when it drops, its side waits for it.
+    #[test]
+    fn a_gc_guest_is_seated_again_by_name_and_waited_for_when_it_drops() {
+        use game::gc::{GcAway, GcFaction, GcSeat, GcState};
+        let (mut host, mut guest) = lobby_pair();
+        let me = guest.netplay.as_ref().unwrap().peer.local_slot;
+        let name = host
+            .netplay
+            .as_ref()
+            .unwrap()
+            .peer
+            .guests()
+            .get(&me)
+            .unwrap()
+            .name
+            .clone();
+        {
+            let mut st = GcState::new(
+                0,
+                vec![GcSeat {
+                    slot: 0,
+                    name: "host".into(),
+                    side: GcFaction::Side0,
+                }],
+                1,
+            );
+            st.away.push(GcAway {
+                name: name.clone(),
+                side: GcFaction::Side1,
+            });
+            let mut gc = super::super::front::gc::GcScreen::from_active(st);
+            gc.mp_session = true;
+            gc.mp_is_host = true;
+            host.netplay.as_mut().unwrap().lobby.gc = Some(gc);
+        }
+        let state = |a: &App| {
+            a.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc.as_ref())
+                .and_then(|g| g.state.clone())
+        };
+        run(&mut host, &mut guest, |h, g| {
+            [h, g]
+                .iter()
+                .all(|a| state(a).is_some_and(|s| s.side_of(me) == Some(GcFaction::Side1)))
+        });
+        assert!(state(&host).unwrap().away.is_empty());
+
+        // The guest drops: its side waits for it under its name.
+        guest.netplay.take().unwrap().shutdown();
+        guest.screen = Screen::Shell;
+        run(&mut host, &mut guest, |h, _| {
+            state(h).is_some_and(|s| {
+                s.side_waits(GcFaction::Side1) && s.away_names(GcFaction::Side1) == [name.as_str()]
+            })
+        });
+        if let Some(n) = host.netplay.take() {
+            n.shutdown();
+        }
     }
 
     /// The Tailscale fix, over UDP on this machine: a recent game is written

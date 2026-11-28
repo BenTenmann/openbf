@@ -100,6 +100,11 @@ pub const MENU_EAST: u32 = 8192;
 pub const MENU_MAP: u32 = 16384;
 pub const MENU_DETAILS: u32 = 32768;
 pub const MENU_HINTS: u32 = 65536;
+/// `[ours]` The Galactic Conquest map's zoom (the pad's R2 / L2,
+/// `ifs_freeform_fleet` `Input_RTrigger2` / `Input_LTrigger2`): `=` / `-` on a
+/// keyboard. Key and menu bit alike, as [`MENU_MAP`].
+pub const MENU_ZOOM_IN: u32 = 131_072;
+pub const MENU_ZOOM_OUT: u32 = 262_144;
 
 /// A frame's menu edges from the held bits. With `north_backs` (the ground
 /// pause menu, as BF2's ifs_pausemenu) North's own fresh press is Back (32).
@@ -143,12 +148,15 @@ pub fn menu_key(code: KeyCode) -> u32 {
         KeyCode::Space => KEY_SQUARE,
         KeyCode::KeyA => KEY_ADJUST_LEFT,
         KeyCode::KeyD => KEY_ADJUST_RIGHT,
+        KeyCode::Equal | KeyCode::NumpadAdd => MENU_ZOOM_IN,
+        KeyCode::Minus | KeyCode::NumpadSubtract => MENU_ZOOM_OUT,
         _ => 0,
     }
 }
 
 pub fn menu_bits(keys: u32, shell: bool) -> u32 {
-    let mut bits = keys & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS);
+    let mut bits =
+        keys & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS | MENU_ZOOM_IN | MENU_ZOOM_OUT);
     if keys & KEY_ESCAPE != 0 {
         bits |= if shell { 32 } else { 64 };
     }
@@ -977,6 +985,17 @@ impl Kbm {
                 size.width / 2,
                 size.height / 2,
             ));
+            // macOS: winit's warp ends by associating the mouse with the
+            // cursor again (`CGAssociateMouseAndMouseCursorPosition(true)`
+            // after `CGWarpMouseCursorPosition`, winit 0.30
+            // `macos/window_delegate.rs` `set_cursor_position`), and that
+            // association is the lock itself: without this the pointer is
+            // free under a hidden cursor, and mouse look ends where it
+            // leaves the window for the menu bar or the Dock.
+            #[cfg(target_os = "macos")]
+            if let Err(e) = window.set_cursor_grab(CursorGrabMode::Locked) {
+                eprintln!("mouse: cannot lock the pointer again after centring it ({e})");
+            }
         }
         let touched = was_grabbed != self.grabbed || stale;
         if touched {

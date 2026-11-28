@@ -77,6 +77,89 @@ pub const SHELL_TEXTURES: [&str; 8] = [
     "mode_icon_ass",
     "rote_icon",
 ];
+/// The Galactic Conquest galaxy screen's sprites, all in SHELL.LVL
+/// (`ifs_freeform_main`): the faction seals of the player strip and the
+/// planets, the planet halo / cursor / star flare, the hyperspace lanes, each
+/// side's fleet icon and its outline, the starport outline, and the custom
+/// setup backdrop. Optional: a copy without them keeps the rest of the shell.
+pub const GC_TEXTURES: [&str; 18] = [
+    "seal_all",
+    "seal_cis",
+    "seal_imp",
+    "seal_rep",
+    "planetgraphic_halo",
+    "planetgraphic_cursor",
+    "star_flare",
+    "lane_selected",
+    "lane_unselected",
+    "all_fleet_normal_icon",
+    "all_fleet_normal_stroke",
+    "cis_fleet_normal_icon",
+    "cis_fleet_normal_stroke",
+    "imp_fleet_normal_icon",
+    "imp_fleet_normal_stroke",
+    "rep_fleet_normal_icon",
+    "rep_fleet_normal_stroke",
+    "com_starport_stroke",
+];
+
+/// The campaign's end screen's sheet (`ifs_freeform_end`): COMMON.LVL keeps
+/// it per language; the English one is baked under its plain name.
+pub const GC_END_TEXTURE: (&str, &str) =
+    ("_localize_english_ig_victory_defeat", "ig_victory_defeat");
+
+/// Write SHELL.LVL's [`GC_TEXTURES`] (and the sibling COMMON.LVL's
+/// [`GC_END_TEXTURE`]) into `<out>/shell/textures/`; returns the names
+/// written (a sheet the copy lacks is skipped).
+pub fn bake_gc_art(shell_lvl: &str, out: &str) -> Result<Vec<String>> {
+    let tex_dir = Path::new(out).join("shell").join("textures");
+    std::fs::create_dir_all(&tex_dir)?;
+    let mut written = Vec::new();
+    let wanted = |n: &str| {
+        GC_TEXTURES
+            .iter()
+            .find(|w| **w == n)
+            .map(|w| (*w).to_owned())
+    };
+    write_lvl_textures(shell_lvl, &tex_dir, &wanted, &mut written)?;
+    if let Some(common) = find_sibling_ci(shell_lvl, "COMMON.LVL") {
+        let end = |n: &str| (n == GC_END_TEXTURE.0).then(|| GC_END_TEXTURE.1.to_owned());
+        write_lvl_textures(&common, &tex_dir, &end, &mut written)?;
+    }
+    Ok(written)
+}
+
+/// Each `tex_` of `lvl_path` that `wanted` names, written as `<name>.ktx2`.
+fn write_lvl_textures(
+    lvl_path: &str,
+    tex_dir: &Path,
+    wanted: &dyn Fn(&str) -> Option<String>,
+    written: &mut Vec<String>,
+) -> Result<()> {
+    let lvl_bytes = std::fs::read(lvl_path).with_context(|| lvl_path.to_string())?;
+    let lvl = mungefs::open(&lvl_bytes).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
+    for c in mungefs::content_chunks(lvl)
+        .map_err(|e| anyhow!("{e}"))?
+        .iter()
+        .filter(|c| &c.tag == b"tex_")
+    {
+        let Some(n) = c.child_str(b"NAME") else {
+            continue;
+        };
+        let Some(out_name) = wanted(&n.to_ascii_lowercase()) else {
+            continue;
+        };
+        if written.contains(&out_name) {
+            continue;
+        }
+        let t = mungefs::texture::Texture::parse(c)
+            .map_err(|e| anyhow!("{lvl_path} tex_ 0x{:X}: {e}", c.offset))?;
+        crate::detail::write_ktx2(tex_dir, &format!("{out_name}.ktx2"), &t)?;
+        written.push(out_name);
+    }
+    Ok(())
+}
+
 /// The music the start screen sets (`ifs_start` main.f2, §2).
 pub const MUSIC: &str = "shell_soundtrack";
 /// ffmpeg's `-q:v` for the frames (`[ours]` PROVISIONAL: 2-5 is visually
@@ -798,6 +881,15 @@ pub fn bake_shell_with_campaign(
             }
             bail!("{shell_lvl}: no tex_ {want}");
         }
+    }
+
+    let gc = bake_gc_art(shell_lvl, out)?;
+    if gc.len() < GC_TEXTURES.len() + 1 {
+        println!(
+            "  Galactic Conquest sprites: {} of {} in this copy",
+            gc.len(),
+            GC_TEXTURES.len() + 1
+        );
     }
 
     // The movie's menu loops and campaign planet transitions.

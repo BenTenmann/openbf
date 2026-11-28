@@ -38,6 +38,7 @@ fn walk_for(map: &str, mode: &str) -> WalkSim {
         dlc_heroes: false,
         netplay_rows: false,
         opening_humans: [0; 2],
+        gc: None,
     };
     make_walk(&scene, &setup).unwrap()
 }
@@ -103,4 +104,34 @@ fn a_soldier_who_falls_out_of_a_space_ctf_hangar_dies_at_the_kill_floor() {
     }
     assert!(walk.sim.unit(u).is_none(), "he fell for 30 s and lived");
     assert_eq!(cause, Some(core::sim::DeathCause::KillFloor));
+}
+
+/// The capital ships' command-room guns (`tur_bldg_chaingun_roof`, from the
+/// `tur` side the space missions load) stand as live, armed building turrets
+/// of their ship's team, each with its `PilotType=self` gunner: spa3's CIS
+/// room by the shield generator holds four (`cis_roofgun1`-`4`).
+#[test]
+fn a_space_command_room_has_its_armed_roof_guns() {
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets_baked");
+    if !root.join("bf2_spa3").join("manifest.ron").exists()
+        || !root.join("classes/bf2_tur.ron").exists()
+    {
+        eprintln!("SKIP: bf2_spa3 or the tur side not baked");
+        return;
+    }
+    let w = walk_for("bf2_spa3", "ass");
+    let room = glam::Vec3::new(34.9, 106.0, 831.2);
+    let guns: Vec<_> = w
+        .sim
+        .building_turrets
+        .iter()
+        .filter(|t| w.vehicle_classes[t.spec.class as usize] == "tur_bldg_chaingun_roof")
+        .filter(|t| t.spec.pos.distance(room) < 60.0)
+        .collect();
+    assert_eq!(guns.len(), 4, "spa3's CIS command room roof guns");
+    for t in guns {
+        let v = w.sim.vehicle(t.handle).expect("a live roof gun");
+        assert_eq!(v.team, Some(1), "a CIS roof gun is on the CIS team");
+        assert_eq!(t.self_pilots.len(), 1, "a roof gun has its own gunner");
+    }
 }

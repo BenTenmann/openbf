@@ -79,7 +79,7 @@ struct Globals {
     character_ambient: vec3<f32>, character_ambient_on: f32,
     // `render::IFACE_DIR_CAMERA` in the world (travel direction), for
     // LIGHT_IFACE draws.
-    iface_dir: vec3<f32>, _pad11: f32,
+    iface_dir: vec3<f32>, iface_ambient: f32,
     iface_view_proj: mat4x4<f32>,
 };
 
@@ -518,8 +518,8 @@ const LIGHT_UNSCALED: u32 = 8u;
 const LIGHT_REGION: u32 = 0x200u;
 const LIGHT_IFACE: u32 = 9u;
 const LIGHT_VERTEX_LIT: u32 = 10u;
-// `render::IFACE_AMBIENT`.
-const IFACE_AMBIENT: f32 = 0.5;
+// The interface light's ambient is `globals.iface_ambient`
+// (`render::IFACE_AMBIENT`, or a screen's own set).
 
 fn region_top(cull: vec2<f32>, cull_near: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(cull, cull_near.x, cull_near.y + 1.0);
@@ -578,7 +578,7 @@ fn vertex_lighting(in: VsOut, lights: vec4<u32>) -> vec3<f32> {
     var lit: vec3<f32>;
     switch in.light {
         case LIGHT_IFACE: {
-            let sum = (IFACE_AMBIENT + max(dot(n, -globals.iface_dir), 0.0)) * in.color.rgb;
+            let sum = (globals.iface_ambient + max(dot(n, -globals.iface_dir), 0.0)) * in.color.rgb;
             lit = gs_lit(vec3<f32>(1.0), sum);
         }
         case LIGHT_PRELIT: {

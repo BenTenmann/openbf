@@ -293,6 +293,8 @@ const DELETE_HELP_LIFT: f32 = 25.0;
 pub enum ShellCommand {
     /// Singleplayer → Instant Action: today's IA setup (until card BSHLB).
     InstantAction,
+    /// Singleplayer → Galactic Conquest.
+    GalacticConquest,
     /// Rise of the Empire → New Game: plays opening crawl (`crawl1`) and opens Turn 1 planet briefing.
     StartCampaignNewGame,
     /// The save screen's name keyboard, for [`campaign_saves::CampaignSaves::pending`].
@@ -469,7 +471,7 @@ impl ShellMenus {
                 sp_title,
                 vec![
                     row(RowId::RiseOfTheEmpire, true),
-                    row(RowId::GalacticConquest, false),
+                    row(RowId::GalacticConquest, true),
                     row(RowId::InstantAction, true),
                 ],
                 true,
@@ -905,6 +907,7 @@ impl ShellMenus {
             RowId::Multiplayer => self.go(Page::Multiplayer),
             RowId::LanHost => return Some(ShellCommand::HostGame),
             RowId::LanJoin => return Some(ShellCommand::JoinGame),
+            RowId::GalacticConquest => return Some(ShellCommand::GalacticConquest),
             RowId::InstantAction => return Some(ShellCommand::InstantAction),
             RowId::GameOptions => {
                 return Some(ShellCommand::Settings(crate::menu::SettingsPage::Game))

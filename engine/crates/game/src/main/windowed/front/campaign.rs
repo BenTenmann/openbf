@@ -6,6 +6,7 @@
 //! movie reader in `crate::round_end`).
 
 use super::{App, Camera, FrontShell};
+use core::fmath::FloatExt;
 use game::round_end::step_one_shot_movie;
 
 impl FrontShell {
@@ -196,6 +197,70 @@ impl App {
     }
 }
 
+/// Build the 3D scene for Galactic Conquest (full 3D spiral galaxy + all active
+/// 3D planets + 3D orbiting capital ships + optional 3D bonus card preview, or
+/// close-up spinning planet when on the campaign picker).
+pub(in super::super) fn planet_for_gc(
+    front: &mut FrontShell,
+    gc: &mut super::gc::GcScreen,
+    assets_dir: &std::path::Path,
+    renderer: &mut render::Renderer,
+    dt: f32,
+) -> (Camera, Vec<render::DrawCmd>, Vec<render::SkinnedDrawCmd>) {
+    if front.gal.is_none() && !front.gal_load_failed {
+        front.gal = super::gal::GalPlanetView::load(assets_dir, renderer);
+        front.gal_load_failed = front.gal.is_none();
+    }
+    let Some(gal) = front.gal.as_mut() else {
+        return (Camera::default(), Vec::new(), Vec::new());
+    };
+    if gc.wants_anchors() {
+        gc.set_anchors(gal.planet_matrices());
+    }
+    (renderer.time, renderer.water_time) =
+        render::advance_clocks(renderer.time, renderer.water_time, dt);
+    let focus = gc.focus_planet();
+    let ring = gc.carousel();
+    let dim = gc.scene_dim();
+    let entity_cam = gc.battle_camera();
+    let (cam, draws, lights, particles) = match gc.state.as_ref() {
+        Some(state) => gal.advance_and_build_galaxy(
+            state,
+            &mut gc.rig,
+            &focus,
+            ring.as_ref(),
+            dim,
+            entity_cam,
+            dt,
+        ),
+        // `ifs_sp_campaign` shows the shell movie alone.
+        None => (Camera::default(), Vec::new(), Vec::new(), Vec::new()),
+    };
+    renderer.set_point_lights(lights);
+    renderer.set_particles(particles);
+    // The Units screen's soldiers, loaded once per side.
+    let mut draws = draws;
+    let mut skinned = Vec::new();
+    let units = gc.unit_ring();
+    let mut cam = cam;
+    if let Some((code, classes, soldiers)) = &units {
+        cam.near = cam.near.fmin(super::gc_units::UNIT_NEAR);
+        if gc.units.as_ref().is_none_or(|u| u.faction() != code) {
+            gc.units = Some(super::gc_units::UnitRing::load(
+                renderer, assets_dir, code, classes,
+            ));
+        }
+        if let Some(ring) = gc.units.as_mut() {
+            let (bodies, guns) = ring.draws(&cam, soldiers, dt);
+            skinned = bodies;
+            draws.extend(guns);
+        }
+    }
+    let purchase = ring.is_some() || units.is_some();
+    renderer.set_iface_light(purchase.then_some(super::gal::PURCHASE_LIGHT));
+    (cam, draws, skinned)
+}
+
 /// The spinning `bf2_gal1` planet drawn behind the battle screen, or an empty
 /// scene. Loading is lazy and a failed load is not retried until the screen is
 /// left. A free function so the caller can hold the renderer it already borrowed.
@@ -205,7 +270,9 @@ pub(super) fn planet_for_frame(
     renderer: &mut render::Renderer,
     dt: f32,
 ) -> (Camera, Vec<render::DrawCmd>) {
-    let show_planet = front.menus.over_planet() && !front.menus.covered;
+    // Only the Galactic Conquest purchase screens set their own UI light.
+    renderer.set_iface_light(None);
+    let show_planet = front.gc.is_some() || (front.menus.over_planet() && !front.menus.covered);
     if show_planet {
         if front.gal.is_none() && !front.gal_load_failed {
             front.gal = super::gal::GalPlanetView::load(assets_dir, renderer);
@@ -214,9 +281,13 @@ pub(super) fn planet_for_frame(
         if let Some(gal) = front.gal.as_mut() {
             (renderer.time, renderer.water_time) =
                 render::advance_clocks(renderer.time, renderer.water_time, dt);
-            let planet = ui::campaign::RISE_OF_THE_EMPIRE
-                .get(front.menus.campaign_selected)
-                .map_or("myg", |e| e.planet);
+            let planet = if let Some(gc) = front.gc.as_ref() {
+                gc.backdrop_planet()
+            } else {
+                ui::campaign::RISE_OF_THE_EMPIRE
+                    .get(front.menus.campaign_selected)
+                    .map_or("myg", |e| e.planet)
+            };
             let (cam, draws, lights, particles) = gal.advance_and_build(planet, dt);
             renderer.set_point_lights(lights);
             renderer.set_particles(particles);

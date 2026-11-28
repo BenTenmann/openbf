@@ -156,6 +156,15 @@ impl App {
                 self.shell_pointer
                     .moved_to([position.x as f32, position.y as f32]);
             }
+            // `[ours]` A locked or confined pointer cannot leave the window:
+            // if it did, the system let the grab go while mouse look still
+            // holds it (macOS can drop its lock on a Space or fullscreen
+            // change). Send it again, centred and hidden.
+            WindowEvent::CursorLeft { .. } if self.kbm.grabbed() => {
+                self.shell_pointer.clear();
+                self.kbm.forget_grab();
+                self.sync_grab();
+            }
             WindowEvent::CursorLeft { .. } => self.shell_pointer.clear(),
             WindowEvent::MouseInput {
                 button: winit::event::MouseButton::Left,

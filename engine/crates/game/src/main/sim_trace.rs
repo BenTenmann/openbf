@@ -400,6 +400,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             } else {
                 core::sim::deathmatch::ASSAULT_SCORE_LIMIT
             }),
+            gc: None,
         };
         let walk = super::battle::make_walk(&scene, &setup)?;
         (

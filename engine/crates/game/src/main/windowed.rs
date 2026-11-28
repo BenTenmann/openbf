@@ -627,6 +627,9 @@ struct App {
     current: Option<ui::shell::Launch>,
     /// Active mission index in `ui::campaign::RISE_OF_THE_EMPIRE`.
     active_campaign: Option<usize>,
+    /// Active solo Galactic Conquest campaign and its battle modifiers while a
+    /// GC battle is in flight.
+    active_gc: Option<(game::gc::GcState, game::gc::GcBattleMods)>,
     session: ui::shell::SessionOptions,
     /// The round ended and its end screens were left (the next playlist
     /// row loads); a pause-menu Quit leaves it false and ends the list.
@@ -967,6 +970,16 @@ pub(super) fn run_windowed(v: ViewerArgs) -> Result<()> {
     run_app(event_loop, &mut app)
 }
 
+/// How a Galactic Conquest battle's round ended: `Some(Some(army))` won by
+/// that army's team, `Some(None)` a draw, `None` undecided (left early).
+pub(super) fn gc_round_end(w: &game::walk::WalkSim) -> Option<Option<String>> {
+    let outcome = w.sim.outcome?;
+    if outcome == core::sim::OUTCOME_DRAW {
+        return Some(None);
+    }
+    Some(w.teams.get(usize::from(outcome)).map(|t| t.faction.clone()))
+}
+
 impl App {
     fn new(
         assets_dir: PathBuf,
@@ -991,6 +1004,7 @@ impl App {
             playlist: std::collections::VecDeque::new(),
             current: None,
             active_campaign: None,
+            active_gc: None,
             session: ui::shell::SessionOptions::default(),
             round_over: false,
             loading: None,
@@ -1294,9 +1308,57 @@ impl App {
     /// LAUNCH: the playlist in order, the first row now (§1.4, §7).
     fn start_playlist(&mut self, rows: Vec<ui::shell::Launch>, session: ui::shell::SessionOptions) {
         self.active_campaign = None;
+        self.active_gc = None;
         self.session = session;
         self.playlist = rows.into();
         self.next_round();
+    }
+
+    /// Launch a solo Galactic Conquest ground or space battle.
+    pub(super) fn start_gc_battle(
+        &mut self,
+        state: game::gc::GcState,
+        battle: game::gc::GcPendingBattle,
+    ) {
+        if self.netplay.is_some() {
+            return;
+        }
+        let mods = state.battle_mods(&battle);
+        // Put the human player's faction first so `shell_setup` places them on
+        // their chosen side even when defending against an AI invasion; two
+        // players sharing the screen fight it as the attacker.
+        let player_faction = state.side_of(0).unwrap_or(battle.attacker);
+        let armies = [
+            player_faction.army_code(state.era).to_owned(),
+            player_faction.opponent().army_code(state.era).to_owned(),
+        ];
+        let map_key = battle.map.clone();
+        let mode_str = battle.mode.clone();
+        let mode_enum = match battle.kind {
+            game::gc::GcBattleKind::Ground => ui::shell::Mode::Con,
+            game::gc::GcBattleKind::Space => ui::shell::Mode::Assault,
+        };
+        let label = game::gc::scenarios::planet_by_id(&battle.planet)
+            .map_or_else(|| map_key.clone(), |p| p.name.to_owned());
+        let row = ui::shell::Launch {
+            key: map_key.clone(),
+            game: ui::shell::Game::Bf2,
+            mode: mode_enum,
+            armies,
+            label,
+        };
+        self.playlist.clear();
+        self.current = None;
+        self.active_campaign = None;
+        self.active_gc = Some((state, mods));
+        if !self.begin_loading_key(&map_key, mode_str, Some(row)) {
+            if let Some((st, _)) = self.active_gc.take() {
+                self.init_shell();
+                if let Some(f) = self.front.as_mut() {
+                    f.gc = Some(front::gc::GcScreen::from_active(st));
+                }
+            }
+        }
     }
 
     /// Launch Rise of the Empire campaign mission `index` after its opening movies.
@@ -1366,6 +1428,7 @@ impl App {
             campaign_index: (mode == "campaign")
                 .then_some(self.active_campaign)
                 .flatten(),
+            gc: self.active_gc.as_ref().map(|(_, mods)| mods.clone()),
         }
     }
 
@@ -1983,7 +2046,11 @@ impl App {
         match self.netplay.as_mut() {
             // `build_round` opened the screens and seated the humans.
             Some(n) => n.round_built(&mut walk),
-            None => super::battle::open_spawn_screens(&mut walk, setup.mission.as_ref()),
+            None => super::battle::open_spawn_screens(
+                &mut walk,
+                setup.mission.as_ref(),
+                setup.gc.is_some(),
+            ),
         }
         println!(
             "loading: upload_ms={upload_ms:.3} setup_ms={:.3}",
@@ -2165,6 +2232,14 @@ impl App {
             self.start_campaign(idx);
             return;
         }
+        if let Some((state, _)) = self.active_gc.take() {
+            let battle = state.pending_battle.clone();
+            self.leave_battle();
+            if let Some(battle) = battle {
+                self.start_gc_battle(state, battle);
+            }
+            return;
+        }
         let Some(row) = self.current.clone() else {
             return;
         };
@@ -2259,6 +2334,12 @@ impl App {
                 .walk
                 .as_ref()
                 .is_some_and(|(w, _)| w.sim.outcome == Some(0));
+        let active_gc = self.active_gc.take();
+        let gc_end = if active_gc.is_some() && self.round_over {
+            self.walk.as_ref().and_then(|(w, _)| gc_round_end(w))
+        } else {
+            None
+        };
         // The battle played the mission's end movie before its stats.
         let outro_played = self
             .walk
@@ -2321,6 +2402,22 @@ impl App {
         if let Some(idx) = finished_campaign {
             self.finish_campaign_round(idx, won_campaign, finished_round, outro_played);
         }
+        if let Some((mut gc_state, _)) = active_gc {
+            if let Some(winner) = gc_end.and_then(|end| gc_state.battle_winner(end.as_deref())) {
+                gc_state.resolve_battle(winner);
+                if gc_state.is_ai_turn() {
+                    gc_state.run_ai_turn();
+                }
+                let _ = game::gc::saves::save_to_dir(
+                    &game::gc::saves::saves_dir(),
+                    &gc_state.save_slot,
+                    &gc_state,
+                );
+            }
+            if let Some(f) = self.front.as_mut() {
+                f.gc = Some(front::gc::GcScreen::from_active(gc_state));
+            }
+        }
     }
 
     /// The control prompts' icons this frame.
@@ -2382,6 +2479,8 @@ impl App {
                     (Button::LeftTrigger, game::kbm::MENU_L1),
                     (Button::RightTrigger, game::kbm::MENU_R1),
                     (Button::West, game::kbm::MENU_SQUARE),
+                    (Button::LeftTrigger2, game::kbm::MENU_ZOOM_OUT),
+                    (Button::RightTrigger2, game::kbm::MENU_ZOOM_IN),
                 ];
                 for (b, bit) in bits {
                     if pad.is_pressed(b) {
@@ -2661,6 +2760,7 @@ fn shell_app(
         netplay_rows: false,
         opening_humans: [0; 2],
         score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+        gc: None,
     };
     let autopilot = game::dev::on() && std::env::var("OPENBF_AUTOPILOT").is_ok_and(|v| v == "1");
     let quit_at = quit_at();

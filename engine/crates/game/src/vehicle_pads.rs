@@ -139,7 +139,11 @@ pub fn side_row(faction: &str) -> Option<(&'static str, &'static str)> {
 /// maps read SIDE\tur.lvl (`cor1`, `end1`, `geo1`, `hot1`, `kam1`, `kas2`,
 /// `myg1`, `nab2`, `pol1`, `tat2`, `yav1` `*_con.luac`; DAG1, DEA1, FEL1,
 /// MUS1, TAN1 and UTA1's do not), and the map bake carries the geometry of
-/// the TUR classes its worlds place (`bake::map`).
+/// the TUR classes its worlds place (`bake::map`). The space assaults read
+/// it too: every `missions/bf2_spa{1,3,6,7,8,9}_*.ron` loads `tur` classes
+/// (`class_load_order`), among them the capital ships' command-room guns
+/// (`tur_bldg_chaingun_roof`, spa3's `cis_roofgun1`-`4` by the shield
+/// generator) and the hangar guns (`tur_bldg_spa_*`).
 pub fn mission_side_files(game: &str, map: &str) -> &'static [&'static str] {
     match (game, map) {
         ("bf1", "bf1_nab1") => &["bf1_gun.ron"],
@@ -147,7 +151,8 @@ pub fn mission_side_files(game: &str, map: &str) -> &'static [&'static str] {
             "bf2",
             "bf2_cor1" | "bf2_end1" | "bf2_geo1" | "bf2_hot1" | "bf2_kam1" | "bf2_kas2"
             | "bf2_myg1" | "bf2_nab2" | "bf2_pol1" | "tat2" | "bf2_yav1" | "bf2_fel1" | "bf2_mus1"
-            | "bf2_uta1",
+            | "bf2_uta1" | "bf2_spa1" | "bf2_spa3" | "bf2_spa6" | "bf2_spa7" | "bf2_spa8"
+            | "bf2_spa9",
         ) => &["bf2_tur.ron"],
         _ => &[],
     }

@@ -295,10 +295,19 @@ fn the_flow_reaches_instant_action_and_back() {
     assert_eq!(m.step(confirm, false, 0.1), None);
     assert_eq!(m.page, Page::Singleplayer);
     assert_eq!(m.movie(), MOVIE_SUB);
-    // Rise of the Empire is live; down skips disabled Galactic Conquest to Instant Action.
+    // Rise of the Empire, Galactic Conquest, and Instant Action are live.
     assert_eq!(
         m.singleplayer.rows[m.singleplayer.focus].id,
         RowId::RiseOfTheEmpire
+    );
+    m.step(press(|i| i.down = true), false, 0.1);
+    assert_eq!(
+        m.singleplayer.rows[m.singleplayer.focus].id,
+        RowId::GalacticConquest
+    );
+    assert_eq!(
+        m.step(confirm, false, 0.1),
+        Some(ShellCommand::GalacticConquest)
     );
     m.step(press(|i| i.down = true), false, 0.1);
     assert_eq!(

@@ -59,10 +59,31 @@ pub struct BuildHandle {
     child: Arc<Mutex<Option<Child>>>,
 }
 
+/// The setup's console as a file (`openbf_data/logs/setup.log`, the last
+/// run's), so a player can send it when a build fails.
+type SetupLog = Arc<Mutex<Option<std::fs::File>>>;
+
+fn open_setup_log(logs_dir: &std::path::Path) -> SetupLog {
+    let file = std::fs::create_dir_all(logs_dir)
+        .and_then(|()| std::fs::File::create(logs_dir.join("setup.log")))
+        .ok();
+    Arc::new(Mutex::new(file))
+}
+
+fn log_line(log: &SetupLog, line: &str) {
+    use std::io::Write;
+    if let Ok(mut file) = log.lock() {
+        if let Some(f) = file.as_mut() {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+}
+
 struct UiProgressSink {
     progress: Arc<Mutex<BuildProgress>>,
     wake: Arc<dyn Fn() + Send + Sync>,
     last_wake: Mutex<Instant>,
+    log: SetupLog,
 }
 
 impl ProgressSink for UiProgressSink {
@@ -86,6 +107,7 @@ impl ProgressSink for UiProgressSink {
         if let Ok(mut p) = self.progress.lock() {
             p.push_line(trimmed.to_string());
         }
+        log_line(&self.log, trimmed);
         let should_wake = if let Ok(mut lw) = self.last_wake.lock() {
             let now = Instant::now();
             if now.duration_since(*lw) >= WAKE_THROTTLE {
@@ -122,10 +144,12 @@ impl BuildHandle {
         let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(on_update);
 
+        let log = open_setup_log(&paths.logs_dir);
         let sink: Arc<dyn ProgressSink> = Arc::new(UiProgressSink {
             progress: Arc::clone(&progress),
             wake: Arc::clone(&notify),
             last_wake: Mutex::new(Instant::now() - WAKE_THROTTLE),
+            log: Arc::clone(&log),
         });
 
         let paths_owned = paths.clone();
@@ -158,6 +182,7 @@ impl BuildHandle {
                     }
                     Err(e) => {
                         let err_str = format!("{e:#}");
+                        log_line(&log, &format!("Error: {err_str}"));
                         p.push_line(format!("Error: {err_str}"));
                         let detail = pick_failure_line(&p.lines).unwrap_or(err_str);
                         p.outcome = Some(BuildOutcome::Failed(detail));

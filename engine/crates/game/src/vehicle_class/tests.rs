@@ -434,3 +434,59 @@ fn a_flyer_explodes_by_its_destruct_key_and_a_hover_by_its_name() {
     );
     assert_eq!(explosion_name(&db, "bike").as_deref(), Some("bike_exp"));
 }
+
+/// The PC munge's layout (every `DamageEffect` row after the class's other
+/// rows, as the space shield generator `cis_fedcruiser_commandroom_SG_blender`
+/// carries its glass tube `spa_sfx_blender` and six wrecked looks): the k-th
+/// Effect and its Scale go with the k-th Start, so the healthy band shows
+/// the tube.
+#[test]
+fn trailing_damage_effects_pair_with_their_starts() {
+    let props: Vec<(u32, String)> = [
+        ("DamageStartPercent", "100"),
+        ("DamageStopPercent", "85"),
+        ("DamageAttachPoint", "hp_effect"),
+        ("DamageStartPercent", "85"),
+        ("DamageStopPercent", "70"),
+        ("DamageAttachPoint", "hp_effect"),
+        ("DamageStartPercent", "10"),
+        ("DamageStopPercent", "0.01"),
+        ("DamageAttachPoint", "hp_effect"),
+        ("VehicleCollision", "CollisionMesh"),
+        ("DamageEffect", "tube"),
+        ("DamageEffectScale", "1.0"),
+        ("DamageEffect", "tube_cracked"),
+        ("DamageEffectScale", "2.0"),
+        ("DamageEffect", "tube_broken"),
+    ]
+    .iter()
+    .map(|(k, v)| (h(k), v.to_string()))
+    .collect();
+    let def = ClassDef {
+        name: "t_tube".into(),
+        kind: "entc".into(),
+        base: "destructablebuilding".into(),
+        props,
+    };
+    let path = std::env::temp_dir().join(format!("openbf-dmgtube-{}.ron", std::process::id()));
+    std::fs::write(&path, ron::to_string(&vec![def]).unwrap()).unwrap();
+    let mut db = ClassDb::default();
+    db.load(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let fx = damage_effects(&db, "t_tube");
+    let pct = |p: f32| p * 0.01;
+    let got: Vec<_> = fx
+        .iter()
+        .map(|e| (e.start, e.stop, e.effect.as_str(), e.scale))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (pct(100.0), pct(85.0), "tube", 1.0),
+            (pct(85.0), pct(70.0), "tube_cracked", 2.0),
+            (pct(10.0), pct(0.01), "tube_broken", 1.0),
+        ]
+    );
+    assert!(fx[0].active(1.0), "a healthy generator shows its tube");
+    assert!(fx.iter().all(|e| e.attach.as_deref() == Some("hp_effect")));
+}

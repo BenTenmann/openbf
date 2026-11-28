@@ -244,7 +244,9 @@ struct Globals {
     character_ambient_on: f32,
     /// [`IFACE_DIR_CAMERA`] in the world, for [`LightPath::Iface`] draws.
     iface_dir: [f32; 3],
-    _pad11: f32,
+    /// The interface light set's ambient ([`IFACE_AMBIENT`], or a screen's
+    /// own, [`Renderer::set_iface_light`]).
+    iface_ambient: f32,
     iface_view_proj: [[f32; 4]; 4],
 }
 
@@ -334,6 +336,13 @@ pub struct Renderer {
     /// that moves when culling or batching changes is DRAW CALLS, not the
     /// length of the draw list.
     frame_stats: FrameStats,
+    /// Dev snapshot: the next windowed frame is also written to this PNG
+    /// ([`Renderer::request_snapshot`]).
+    snapshot: Option<std::path::PathBuf>,
+    /// A screen's own interface light set: (ambient, travel direction in the
+    /// camera's frame); `None` for the default ([`IFACE_AMBIENT`],
+    /// [`IFACE_DIR_CAMERA`]).
+    iface_light: Option<(f32, [f32; 3])>,
     /// GPU time per section of the frame, when `OPENBF_GPU_TIMING=1` and the
     /// adapter has timestamp queries (`gpu_timer.rs`); read by
     /// [`Renderer::gpu_sections`].

@@ -284,6 +284,9 @@ pub struct RoundSetup {
     /// The Instant Action playlist row this round plays.
     pub playlist_pos: u32,
     pub env: EnvSwitches,
+    /// Optional Galactic Conquest battle modifiers (class unlocks, bonus cards).
+    #[serde(default)]
+    pub gc: Option<crate::gc::GcBattleMods>,
 }
 
 impl RoundSetup {
@@ -309,7 +312,50 @@ impl RoundSetup {
             humans: Vec::new(),
             playlist_pos: 0,
             env: EnvSwitches::local(),
+            gc: None,
         }
+    }
+
+    /// A Galactic Conquest battle as a round: `state`'s pending `battle` on
+    /// its map, the host's side's army first (as the shell lists the
+    /// player's), the session's difficulty, the campaign's modifiers, and
+    /// each of `players` (slot, name, profile; the host first) on the team
+    /// of the side they sit on ([`crate::gc::GcState::battle_team`]).
+    pub fn galactic_conquest(
+        state: &crate::gc::GcState,
+        battle: &crate::gc::GcPendingBattle,
+        missions_dir: &std::path::Path,
+        session: &SessionOptions,
+        host: &crate::profile::Profile,
+        players: Vec<(u8, String, PlayerProfile)>,
+    ) -> Self {
+        let lead = state.side_of(0).unwrap_or(battle.attacker);
+        let armies = [
+            lead.army_code(state.era).to_owned(),
+            lead.opponent().army_code(state.era).to_owned(),
+        ];
+        let mut setup =
+            Self::instant_action(&battle.map, &battle.mode, armies.clone(), session, host);
+        setup.difficulty = crate::shell_ia::port_difficulty(session.difficulty);
+        setup.gc = Some(state.battle_mods(battle));
+        let lead_team = crate::mission::pick(
+            missions_dir,
+            &battle.map,
+            &battle.mode,
+            [armies[0].as_str(), armies[1].as_str()],
+        )
+        .map_or(0, |p| p.player_team);
+        setup.humans = players
+            .into_iter()
+            .map(|(slot, name, profile)| HumanSeat {
+                slot,
+                name,
+                team: Some(state.battle_team(slot, lead, lead_team)),
+                cheats: 0,
+                profile,
+            })
+            .collect();
+        setup
     }
 
     pub fn encode(&self) -> Vec<u8> {

@@ -156,6 +156,14 @@ impl Renderer {
         );
     }
 
+    /// A screen's own interface light set for [`crate::LightPath::Iface`]
+    /// draws: (ambient, travel direction in the camera's frame, x right,
+    /// y up, z toward the viewer); `None` restores the default
+    /// ([`crate::IFACE_AMBIENT`], [`crate::IFACE_DIR_CAMERA`]).
+    pub fn set_iface_light(&mut self, light: Option<(f32, [f32; 3])>) {
+        self.iface_light = light;
+    }
+
     /// Color format of the frame the overlay paints into.
     pub fn surface_format(&self) -> wgpu::TextureFormat {
         self.format
@@ -611,9 +619,10 @@ fn draw_key_layer(layer: DrawLayer) -> u32 {
     }
 }
 
-/// [`crate::IFACE_DIR_CAMERA`] turned into the world by `camera`'s axes.
-fn iface_dir(camera: &Camera) -> glam::Vec3 {
-    let [x, y, z] = crate::IFACE_DIR_CAMERA;
+/// [`crate::IFACE_DIR_CAMERA`] (or a screen's own direction, `dir`) turned
+/// into the world by `camera`'s axes.
+fn iface_dir(camera: &Camera, dir: Option<[f32; 3]>) -> glam::Vec3 {
+    let [x, y, z] = dir.unwrap_or(crate::IFACE_DIR_CAMERA);
     let (right, forward) = (camera.right().normalize_or_zero(), camera.forward());
     let up = right.cross(forward);
     (right * x + up * y - forward * z).normalize_or_zero()

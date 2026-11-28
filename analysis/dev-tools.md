@@ -127,6 +127,25 @@ Use the adapter's local setup instructions. The port black box
 records port-side play and simulation evidence.
 
 
+## Shell frame captures (Galactic Conquest)
+
+In dev mode the windowed shell can write one of its own frames and quit,
+which needs no pad, screen-recording permission or emulator:
+`OPENBF_SNAPSHOT=<out.png>` writes the frame `OPENBF_SNAPSHOT_AT` seconds
+in (default 8). `OPENBF_GC_SCENARIO=<n>` opens a new solo Galactic Conquest
+campaign of scenario `n` at once; `OPENBF_GC_ZOOM=1|2`, `OPENBF_GC_CARRY=1`
+(a fleet picked up) and `OPENBF_GC_POPUP=menu|bonus|units|help|summary|battle|victory|picker|seat|card`
+set up the first frame (`seat`: the side picker a network guest with no side sees;
+`card`: a battle's card choice).
+
+```bash
+OPENBF_DEV=1 OPENBF_GC_SCENARIO=0 OPENBF_SNAPSHOT=/tmp/gc.png OPENBF_WINDOW_SIZE=1280x720 engine/target/release/game --shell
+```
+
+The galaxy screen's map sprites come from SHELL.LVL:
+`bake gc-art <SHELL.LVL> engine/assets_baked/common_bf2` writes them without
+re-baking the shell's movies (`bake shell` writes them too).
+
 ## Start in a vehicle from the CLI
 
 `--vehicle <class-or-substring>` enables walk mode and puts the player in

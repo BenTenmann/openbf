@@ -87,6 +87,9 @@ pub struct LauncherApp {
     pub config: LauncherConfig,
     pub page: Option<Page>,
     pub game_ready: bool,
+    /// The built game is from an older release than the one unpacked now
+    /// ([`crate::paths::BuiltStatus::stale`]): it must be built again.
+    pub game_outdated: bool,
     pub built_has_bf1: bool,
     bf1_present: bool,
     bf2_present: bool,
@@ -102,12 +105,14 @@ pub struct LauncherApp {
 
 impl LauncherApp {
     pub fn new(paths: LauncherPaths, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let first_run = !paths.config_path.exists();
         let config = LauncherConfig::load(&paths.config_path);
         let mut app = Self {
             paths,
             config,
             page: None,
             game_ready: false,
+            game_outdated: false,
             built_has_bf1: false,
             bf1_present: false,
             bf2_present: false,
@@ -120,15 +125,38 @@ impl LauncherApp {
             toast: None,
             wake: Arc::new(wake),
         };
+        if first_run {
+            app.fill_from_steam();
+        }
         app.refresh_fs_state();
         app
+    }
+
+    /// First run: the classic games' Steam installs as the sources, so a
+    /// player with them on Steam only presses Build ([`crate::steam`]).
+    fn fill_from_steam(&mut self) {
+        let (bf1, bf2) = crate::steam::find_installs();
+        let mut found = Vec::new();
+        if let Some(dir) = bf2 {
+            self.config.bf2 = SourceConfig::single(Platform::Pc, dir);
+            found.push("Battlefront II");
+        }
+        if let Some(dir) = bf1 {
+            self.config.bf1 = SourceConfig::single(Platform::Pc, dir);
+            found.push("Battlefront");
+        }
+        if !found.is_empty() {
+            self.save_config();
+            self.show_toast(format!("Found {} in Steam", found.join(" and ")));
+        }
     }
 
     /// Re-check cached filesystem flags (called at startup, on source changes,
     /// on build completion, and when the window regains focus — never per frame).
     pub fn refresh_fs_state(&mut self) {
         let built = self.paths.built_status();
-        self.game_ready = built.ready;
+        self.game_ready = built.ready && !built.stale;
+        self.game_outdated = built.ready && built.stale;
         self.built_has_bf1 = built.has_bf1;
         self.bf1_present = self.config.bf1.is_present();
         self.bf2_present = self.config.bf2.is_present();
@@ -384,7 +412,9 @@ impl LauncherApp {
                     self.cancel_build_if_running();
                 }
             } else {
-                let label = if self.game_ready {
+                let label = if self.game_outdated {
+                    "Update game"
+                } else if self.game_ready {
                     "Rebuild game"
                 } else {
                     "Build game"
@@ -408,6 +438,13 @@ impl LauncherApp {
                     ui.add_space(10.0);
                     ui.label(
                         egui::RichText::new("Battlefront II is required to build")
+                            .font(regular_font(12.5))
+                            .color(DOT_MISSING),
+                    );
+                } else if self.game_outdated && !has_build_panel {
+                    ui.add_space(10.0);
+                    ui.label(
+                        egui::RichText::new("New version: build again to play")
                             .font(regular_font(12.5))
                             .color(DOT_MISSING),
                     );

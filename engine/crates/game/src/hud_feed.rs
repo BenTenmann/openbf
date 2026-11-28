@@ -1052,6 +1052,27 @@ impl HudView {
         self.hud.instant = None;
     }
 
+    /// The Galactic Conquest galaxy screen `page` for a `size` window
+    /// (`ui::hud_draw::gc`); the HUD tree not at all.
+    pub fn update_gc(&mut self, page: &ui::hud_draw::gc::Page, size: [u32; 2]) {
+        self.install_frame(ui::hud_draw::gc::draw(
+            &self.hud,
+            &self.art,
+            page,
+            size.map(|v| v as f32),
+        ));
+    }
+
+    /// The window boxes the last layout recorded under the ids `range`
+    /// (the galaxy screen's help lines, popup rows and tabs), with each id.
+    pub fn boxes_in(&self, range: std::ops::Range<usize>) -> Vec<(usize, [f32; 4])> {
+        self.boxes
+            .iter()
+            .filter(|(id, _)| range.contains(id))
+            .copied()
+            .collect()
+    }
+
     fn install_frame(&mut self, frame: ui::hud_draw::HudFrame) {
         self.verts.clear();
         self.verts.extend(frame.verts.iter().map(|v| HudVertex {

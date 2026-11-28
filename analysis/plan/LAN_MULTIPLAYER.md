@@ -790,8 +790,7 @@ responses, in order of preference:
   - The host's network thread is already the tick server.
   - A relay would run that same code headless, with NAT traversal and
     public addressing.
-- **Galactic Conquest in multiplayer.** Turn order and the galaxy map would be
-  driven by the host, as the setup screens are.
+- **Galactic Conquest in multiplayer.** In progress: see §12.
 - **Splitscreen players in a LAN game.** Up to two local players would share
   one connection, each in their own slot.
 - **Host migration.** It needs state snapshots (below) and a re-handshake to
@@ -805,3 +804,54 @@ responses, in order of preference:
   one.
 - **In-game text chat or callouts.** Voice over Discord covers it for now.
 - **Team switching between rounds and auto-balance.**
+
+## 12. Galactic Conquest (in progress, branch `galactic-conquest`)
+
+The galaxy map is not lockstep: the host holds the campaign (`game::gc::GcState`)
+and publishes it in the lobby state; guests send requests and the host applies
+them in arrival order. Battles are ordinary lockstep rounds (§4) carrying the
+campaign's modifiers (`RoundSetup::gc`). Internet play is over Tailscale or any
+VPN that reaches the host (§3, join by address).
+
+- **Seats** (`GcSeat`, the console's sides screen `ifs_freeform_sides`): each
+  player sits on side 1 or side 2 (`GameRequest::GcSeat`); a side nobody sits on
+  is played by the host's AI. Any player seated on the side whose turn it is may
+  move (`GcState::may_act`); one player on both sides is a shared screen. In a
+  battle each player fights for their seat's side (`GcState::battle_team`).
+- **Away players** (`GcAway`, kept by name: slots change between sessions): a
+  guest who drops is away. A side whose players are all away waits for them:
+  nobody moves it, the AI included (`GcState::side_waits`); a battle waits for
+  its card. The host seats every player in the lobby whose name is away back on
+  their side (`NetplaySession::host_gc_rejoin`, each lobby frame), or hands
+  the waiting sides to the AI from its pause menu (`GcState::hand_to_ai`).
+- **Resuming**: the host owns the save. Loaded in the network lobby, the host
+  sits where it sat and everyone else the save names is away until they are in
+  the lobby (`GcState::resume_hosted`); loaded alone, the other players' sides
+  are the AI's (`GcState::resume_alone`).
+- **Selection is local**: the cursor and the carried fleet live in each
+  machine's `GcScreen`; only moves are sent.
+- **Revisions**: every change bumps `GcState::revision`. A guest's move names the
+  revision it was made on (`GameRequest::GcAction { seen }`), and the host
+  refuses it when another player's change came after (`GcState::apply_for`,
+  `STALE_MOVE`); the player's own earlier moves do not count. The refusal goes
+  to that guest alone (`GameNotice::GcRefused`) and shows on its galaxy map.
+- **Battles** (the console's `ifs_freeform_battle` and `_battle_card`): any
+  move that starts a battle puts every player on the battle screen. Each side
+  in it chooses one of its cards or none (`GcAction::PlayCard`, either side's
+  players, on either's turn; a played card is used up); a side nobody sits on
+  plays its equipped card at once. When both sides have chosen
+  (`GcState::battle_ready`) the host starts the round, as the console enters
+  the mission after the second card. Card plays skip the revision check: each
+  side's card is its own, and a partner's second play is refused as already
+  chosen. `[ours]` The host may settle a battle unplayed only when the AI plays
+  one of its sides.
+- **A drawn battle** (equal reinforcements at the time limit) goes to the
+  defender, who held (`GcState::battle_winner`, `[ours]`); without a rule the
+  battle would stay pending and be fought again.
+- **Tests**: the rules (`game::gc` tests), the screens (`front::gc` tests),
+  host and guest lobbies over loopback UDP (`windowed::lobby` tests: seats,
+  stale moves, cards, rejoining) and a campaign battle between two peers in
+  the `virtual_net` harness on the real map, in lockstep to its result, with
+  both peers ending on the same campaign (`main/gc_net_tests.rs`).
+- **Not yet**: a networked battle played through on two machines.
+

@@ -792,6 +792,8 @@ impl Renderer {
             sky: Vec::new(),
             sky_seed: 0,
             frame_stats: FrameStats::default(),
+            snapshot: None,
+            iface_light: None,
             gpu_timer,
             acquire_ms: 0.0,
             cull: true,

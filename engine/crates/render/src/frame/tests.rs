@@ -10,11 +10,11 @@ fn the_interface_light_is_fixed_to_the_camera() {
     let k = 1.0 / 3f32.sqrt();
     let close = |a: glam::Vec3, b: glam::Vec3| (a - b).length() < 1e-5;
     let mut cam = Camera::default();
-    assert!(close(iface_dir(&cam), glam::Vec3::new(-k, -k, -k)));
+    assert!(close(iface_dir(&cam, None), glam::Vec3::new(-k, -k, -k)));
     cam.yaw = std::f32::consts::FRAC_PI_2;
-    assert!(close(iface_dir(&cam), glam::Vec3::new(-k, -k, k)));
+    assert!(close(iface_dir(&cam, None), glam::Vec3::new(-k, -k, k)));
     cam.position = glam::Vec3::new(5.0, 2.0, -3.0);
-    assert!(close(iface_dir(&cam), glam::Vec3::new(-k, -k, k)));
+    assert!(close(iface_dir(&cam, None), glam::Vec3::new(-k, -k, k)));
 }
 
 /// The blend pass composites far to near through [`sort_far_to_near`],

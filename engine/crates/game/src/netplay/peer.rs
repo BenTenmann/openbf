@@ -284,6 +284,18 @@ pub enum Notice {
         slot: u8,
         tick: u32,
     },
+    /// A guest's Galactic Conquest strategic action in the multiplayer lobby.
+    GcAction {
+        slot: u8,
+        action: crate::gc::GcAction,
+        /// The campaign revision the guest made it on.
+        seen: u64,
+    },
+    /// A guest's Galactic Conquest side choice (`None`: leaves the campaign).
+    GcSeat {
+        slot: u8,
+        side: Option<crate::gc::GcFaction>,
+    },
     /// This guest's second desync within [`DESYNC_WINDOW_S`]: it left the
     /// round for the lobby (and told the host).
     DesyncAgain {
@@ -964,6 +976,12 @@ impl Peer {
                         let groups = self.desync_groups.remove(&slot).unwrap_or_default();
                         out.push(Notice::LeftRound { slot, why, groups });
                     }
+                }
+                Some(GameRequest::GcAction { action, seen }) => {
+                    out.push(Notice::GcAction { slot, action, seen });
+                }
+                Some(GameRequest::GcSeat(side)) => {
+                    out.push(Notice::GcSeat { slot, side });
                 }
                 _ => match validate_request_bytes(slot, &data, self.cheat_policy) {
                     Ok(cmd) => link.host(HostCommand::IssueCommand(cmd.encode())),

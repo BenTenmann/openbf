@@ -88,6 +88,109 @@ impl Renderer {
     }
 }
 
+/// A windowed frame's copy on its way to a PNG ([`Renderer::request_snapshot`]).
+pub(crate) struct PendingSnapshot {
+    buffer: wgpu::Buffer,
+    width: u32,
+    height: u32,
+    bgra: bool,
+}
+
+impl Renderer {
+    /// Dev: write the next windowed frame (scene and overlay) to `path` as a
+    /// PNG. Ignored where the surface cannot be copied from.
+    pub fn request_snapshot(&mut self, path: std::path::PathBuf) {
+        self.snapshot = Some(path);
+    }
+
+    pub(crate) fn queue_snapshot(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        texture: &wgpu::Texture,
+    ) -> Option<PendingSnapshot> {
+        if !texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+            return None;
+        }
+        let (w, h) = (texture.width(), texture.height());
+        let padded = padded_bytes_per_row(w);
+        let buffer = crate::resources::buffer(
+            &self.device,
+            "snapshot readback",
+            u64::from(padded) * u64::from(h),
+            wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        );
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        let bgra = matches!(
+            texture.format(),
+            wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
+        );
+        Some(PendingSnapshot {
+            buffer,
+            width: w,
+            height: h,
+            bgra,
+        })
+    }
+
+    pub(crate) fn finish_snapshot(
+        &self,
+        pending: Option<PendingSnapshot>,
+        path: &std::path::Path,
+    ) -> Result<(), RenderError> {
+        let Some(p) = pending else {
+            return Err(RenderError::Readback("surface has no COPY_SRC".into()));
+        };
+        let slice = p.buffer.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| RenderError::Readback(format!("poll: {e}")))?;
+        rx.recv()
+            .map_err(|_| RenderError::Readback("map callback dropped".into()))?
+            .map_err(|e| RenderError::Readback(format!("map: {e}")))?;
+        let padded = padded_bytes_per_row(p.width) as usize;
+        let data = slice.get_mapped_range();
+        let mut rgba = Vec::with_capacity((4 * p.width * p.height) as usize);
+        for row in 0..p.height as usize {
+            let start = row * padded;
+            for px in data[start..start + 4 * p.width as usize].as_chunks::<4>().0 {
+                if p.bgra {
+                    rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                } else {
+                    rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
+                }
+            }
+        }
+        drop(data);
+        p.buffer.unmap();
+        let png = encode_png_rgb(&rgba, p.width, p.height)?;
+        std::fs::write(path, png).map_err(|e| RenderError::Png(e.to_string()))
+    }
+}
+
 /// Encode tight RGBA8 rows (as returned by [`Renderer::capture_rgba`]) to PNG bytes.
 pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, RenderError> {
     let img: image::ImageBuffer<image::Rgba<u8>, _> =

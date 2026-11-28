@@ -19,7 +19,7 @@ use ui::menu::{ControlContext, SettingsPage};
 use ui::shell_feel::MenuSound;
 
 #[path = "front/campaign.rs"]
-mod campaign;
+pub(super) mod campaign;
 #[path = "front/campaign_saves.rs"]
 mod campaign_saves;
 #[path = "front/controls.rs"]
@@ -28,6 +28,10 @@ mod controls;
 mod credits;
 #[path = "front/gal.rs"]
 mod gal;
+#[path = "front/gc.rs"]
+pub(super) mod gc;
+#[path = "front/gc_units.rs"]
+pub(super) mod gc_units;
 #[path = "front/profiles.rs"]
 mod profiles;
 
@@ -95,6 +99,8 @@ pub(super) struct FrontShell {
     was_covered: bool,
     /// Issue #168: Multiplayer's Host Game or Join Game page is up.
     pub(super) mp: Option<super::lobby::MpPage>,
+    /// Galactic Conquest strategy screen (solo or campaign picker).
+    pub(super) gc: Option<gc::GcScreen>,
     /// A text box had the keyboard last frame: the menu keys wait.
     pub(super) text_focus: bool,
     /// Game Options' Player name box is open: the text and its refusal.
@@ -154,6 +160,7 @@ impl FrontShell {
             music_clock: None,
             was_covered: false,
             mp: None,
+            gc: gc::GcScreen::dev_start(),
             text_focus: false,
             name_edit: None,
         }
@@ -768,6 +775,7 @@ impl App {
             front.view.as_ref(),
         ) {
             if !front.ia_open
+                && front.gc.is_none()
                 && front.settings.is_none()
                 && self.controls.is_none()
                 && front.mp.is_none()
@@ -799,6 +807,7 @@ impl App {
             }
         }
         let mut launch = None;
+        let mut gc_outcome = gc::GcUiOutcome::None;
         // Both branches of the movie step below assign it.
         let launch_campaign;
         let mut quit = false;
@@ -974,6 +983,20 @@ impl App {
                         auto_quality: self.profile.settings.auto_quality,
                         ..model
                     });
+        } else if let Some(screen) = front.gc.as_mut() {
+            // The Galactic Conquest screen reads the menu edges and the
+            // pointer itself, against the boxes its last layout recorded.
+            let boxes = front
+                .view
+                .as_ref()
+                .map(|v| v.boxes_in(ui::hud_draw::gc::BOX_HELP..ui::hud_draw::gc::BOX_TAB + 16))
+                .unwrap_or_default();
+            let gc_input = gc::GcInput {
+                edges,
+                pointer,
+                wheel,
+            };
+            gc_outcome = screen.step(&gc_input, &boxes, dt);
         } else if !front.cutscenes.is_empty() {
             if input.confirm || input.back || start || click {
                 front.skip_cutscene();
@@ -1023,6 +1046,9 @@ impl App {
                     }
                     front.ia_open = true;
                 }
+                Some(ui::shell_ps2::ShellCommand::GalacticConquest) => {
+                    front.gc = Some(gc::GcScreen::open_solo());
+                }
                 Some(
                     cmd @ (ui::shell_ps2::ShellCommand::StartCampaignNewGame
                     | ui::shell_ps2::ShellCommand::EditCampaignSaveName
@@ -1059,7 +1085,7 @@ impl App {
             launch_campaign = front.pending_campaign.take();
             let launching = launch.is_some() || launch_campaign.is_some();
             let on_planet_music = !launching
-                && front.menus.over_planet()
+                && (front.gc.is_some() || front.menus.over_planet())
                 && !front.ia_open
                 && front.settings.is_none()
                 && self.controls.is_none()
@@ -1125,6 +1151,7 @@ impl App {
             || front.settings.is_some()
             || self.controls.is_some()
             || front.mp.is_some()
+            || front.gc.is_some()
             || front.picker.is_some()
             || front.save_name.is_some()
             || !front.cutscenes.is_empty()
@@ -1141,6 +1168,7 @@ impl App {
         let mut setting_clicked = Vec::new();
         let mut pending_mp = None;
         let mut pending_name = None;
+        let mut launch_gc: Option<(game::gc::GcState, game::gc::GcPendingBattle)> = None;
         if let (Some(r), Some(overlay), Some(window)) =
             (&mut self.renderer, &mut self.overlay, &self.window)
         {
@@ -1173,10 +1201,25 @@ impl App {
             }
             let warning = self.pad_warning.as_deref();
             let notice = &mut self.load_notice;
-            let mp = &mut front.mp;
-            let name_edit = &mut front.name_edit;
             let mut mp_draw = None;
             let mut name_done = None;
+            // The galaxy screen's overlay is projected with the camera that
+            // draws the scene this frame.
+            let (cam, planet_draws, skinned) = if let Some(mut gc) = front.gc.take() {
+                let res = campaign::planet_for_gc(&mut front, &mut gc, &self.assets_dir, r, dt);
+                let size = [w as f32, h as f32];
+                let page = gc.page(&res.0, size, &self.profile.name, &self.assets_dir);
+                if let Some(v) = front.view.as_mut() {
+                    v.update_gc(&page, [w, h]);
+                }
+                front.gc = Some(gc);
+                res
+            } else {
+                let (cam, draws) = campaign::planet_for_frame(&mut front, &self.assets_dir, r, dt);
+                (cam, draws, Vec::new())
+            };
+            let mp = &mut front.mp;
+            let name_edit = &mut front.name_edit;
             let paint = overlay.begin(window, |ctx| {
                 if let Some(page) = mp.as_mut() {
                     mp_draw = Some(super::lobby::draw_mp(ctx, page));
@@ -1218,12 +1261,14 @@ impl App {
             if let Some(keep) = name_done {
                 pending_name = Some(keep);
             }
-            let (cam, planet_draws) =
-                campaign::planet_for_frame(&mut front, &self.assets_dir, r, dt);
             let view = &mut front.view;
-            if let Err(e) = r.render_with_overlay(
+            if let Some(path) = dev_snapshot_due() {
+                r.request_snapshot(path);
+            }
+            if let Err(e) = r.render_frame(
                 &cam,
                 &planet_draws,
+                &skinned,
                 [0.0, 0.0, 0.0, 1.0],
                 Some(&mut |dev, q, enc, target, size| {
                     if let Some(v) = view.as_mut() {
@@ -1234,6 +1279,22 @@ impl App {
             ) {
                 eprintln!("render: {e}");
                 self.request_close(super::CloseReason::Error);
+            }
+        }
+        match gc_outcome {
+            gc::GcUiOutcome::None
+            | gc::GcUiOutcome::MpAction { .. }
+            | gc::GcUiOutcome::MpSeat(_) => {}
+            gc::GcUiOutcome::CloseToShell => {
+                front.gc = None;
+            }
+            gc::GcUiOutcome::LaunchBattle(battle) => {
+                if let Some(mut screen) = front.gc.take() {
+                    screen.autosave();
+                    if let Some(state) = screen.state.take() {
+                        launch_gc = Some((state, battle));
+                    }
+                }
             }
         }
         if let Some(sound) = control_clicked.and_then(|row| self.activate_control_row(row)) {
@@ -1256,7 +1317,8 @@ impl App {
         let covered = front.ia_open
             || front.settings.is_some()
             || self.controls.is_some()
-            || front.mp.is_some();
+            || front.mp.is_some()
+            || front.gc.is_some();
         if front.was_covered && !covered {
             front.menus.uncover();
         }
@@ -1275,6 +1337,9 @@ impl App {
         }
         if let Some(index) = launch_campaign {
             self.start_campaign(index);
+        }
+        if let Some((state, battle)) = launch_gc {
+            self.start_gc_battle(state, battle);
         }
         if let Some(done) = mp_done {
             self.mp_done(done);
@@ -1511,3 +1576,33 @@ impl App {
 mod tests;
 #[cfg(test)]
 pub(super) use tests::test_take;
+
+/// Dev mode: `OPENBF_SNAPSHOT=<out.png>` writes one shell frame
+/// `OPENBF_SNAPSHOT_AT` seconds (default 8) after the first shell frame, then
+/// the game quits. Screen captures of the shell without driving a pad.
+fn dev_snapshot_due() -> Option<std::path::PathBuf> {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    static STAGE: AtomicU8 = AtomicU8::new(0);
+    if !game::dev::on() {
+        return None;
+    }
+    let path = std::env::var_os("OPENBF_SNAPSHOT")?;
+    let start = START.get_or_init(std::time::Instant::now);
+    let at: f32 = std::env::var("OPENBF_SNAPSHOT_AT")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(8.0);
+    match STAGE.load(Ordering::Relaxed) {
+        0 if start.elapsed().as_secs_f32() >= at => {
+            STAGE.store(1, Ordering::Relaxed);
+            Some(path.into())
+        }
+        1 => {
+            // The snapshot frame has been written: leave.
+            std::process::exit(0);
+        }
+        _ => None,
+    }
+}

@@ -306,6 +306,9 @@ impl ApplicationHandler<UserEvent> for Host {
 }
 
 fn main() -> Result<()> {
+    // A release's shipped ffmpeg and Python, for this process and the
+    // setup's tools (the audio worker below is one of them).
+    LauncherPaths::discover().use_shipped_tools();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(first) = args.first().map(String::as_str) {
         match first {
