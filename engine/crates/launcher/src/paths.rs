@@ -1,7 +1,10 @@
 //! Path discovery for both release folders and repository checkouts.
 //!
 //! In a release bundle, `openbf-launcher`, `openbf`, and `openbf_data/` live
-//! side by side in the same folder. In a development checkout
+//! side by side in the same folder. The macOS kit wraps the launcher in an
+//! app bundle (`OpenBF.app/Contents/MacOS/openbf-launcher`) so it opens
+//! without a Terminal window; the release folder is then the one holding
+//! `OpenBF.app` ([`release_dir`]). In a development checkout
 //! (`engine/target/{debug,release}/openbf-launcher`), the packed game lives in
 //! `dist/openbf(.exe)` at the repository root and `openbf_data/` sits beside it.
 
@@ -29,8 +32,14 @@ pub const EXE_SUFFIX: &str = std::env::consts::EXE_SUFFIX;
 /// Discovered layout around the running launcher binary.
 #[derive(Clone, Debug)]
 pub struct LauncherPaths {
-    /// Directory containing `openbf-launcher`.
+    /// The release folder: the directory containing `openbf-launcher`, or
+    /// the one holding its macOS app bundle ([`release_dir`]).
     pub exe_dir: PathBuf,
+    /// macOS runs the launcher from a read-only copy of its app bundle (App
+    /// Translocation: a downloaded app still under quarantine), where
+    /// nothing of the release folder is beside it. The kit's README says how
+    /// to lift the quarantine.
+    pub translocated: bool,
     /// Repository checkout root (the folder holding `scripts/pack.py`), when
     /// the launcher runs from one.
     pub checkout_root: Option<PathBuf>,
@@ -54,11 +63,15 @@ impl LauncherPaths {
 
     /// Pure constructor for deterministic testing.
     pub fn from_exe(exe_path: &Path, cwd: Option<&Path>) -> Self {
-        let exe_dir = exe_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| PathBuf::from("."));
+        let exe_dir = release_dir(
+            exe_path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        );
+        let translocated = exe_path
+            .components()
+            .any(|c| c.as_os_str() == "AppTranslocation");
         let checkout_root =
             find_checkout_root(&exe_dir).or_else(|| cwd.and_then(find_checkout_root));
 
@@ -80,6 +93,7 @@ impl LauncherPaths {
             logs_dir: data_dir.join("logs"),
             data_dir,
             exe_dir,
+            translocated,
             checkout_root,
             game_out,
         }
@@ -99,8 +113,8 @@ impl LauncherPaths {
     }
 
     /// Locate the base game executable used by `--write-pack`: `game` in
-    /// `openbf_data/tools/` (a Windows kit's, so the folder shows the
-    /// launcher alone) or beside the launcher, a release folder's existing
+    /// `openbf_data/tools/` (a kit's, so the folder shows the launcher
+    /// alone) or beside the launcher, a release folder's existing
     /// `openbf`, or a checkout's `engine/target/{release,debug}/game`.
     pub fn base_game_bin(&self) -> Option<PathBuf> {
         let name = format!("game{EXE_SUFFIX}");
@@ -152,6 +166,28 @@ impl LauncherPaths {
         let joined = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&old)));
         if let Ok(path) = joined {
             std::env::set_var("PATH", path);
+        }
+    }
+
+    /// Lift macOS's download quarantine from the shipped tools before the
+    /// setup runs them. Unzipping a download marks every file in it, and
+    /// macOS then stops each tool, and each of Python's libraries, with a
+    /// "could not verify" dialog the first time it starts. The player has
+    /// already chosen to open this release's launcher; its own tools need no
+    /// second approval each. Only the `com.apple.quarantine` attribute is
+    /// removed, and only from files inside [`LauncherPaths::tools_dirs`].
+    /// Failures are ignored: the setup then reports the tool it could not
+    /// start.
+    pub fn release_quarantine(&self) {
+        #[cfg(target_os = "macos")]
+        for dir in self.tools_dirs() {
+            let _ = std::process::Command::new("/usr/bin/xattr")
+                .args(["-d", "-r", "com.apple.quarantine"])
+                .arg(&dir)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
         }
     }
 
@@ -217,6 +253,29 @@ fn file_stamp(path: &Path) -> Option<String> {
         .ok()?
         .as_secs();
     Some(format!("{} {secs}", meta.len()))
+}
+
+/// The release folder for a launcher in `exe_dir`: `exe_dir` itself, or,
+/// when it is a macOS app bundle's `<name>.app/Contents/MacOS`, the folder
+/// holding the bundle.
+fn release_dir(exe_dir: &Path) -> PathBuf {
+    let bundle_parent = || {
+        if exe_dir.file_name()? != "MacOS" {
+            return None;
+        }
+        let contents = exe_dir.parent()?;
+        let app = contents.parent()?;
+        let is_app = contents.file_name()? == "Contents"
+            && app
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("app"));
+        is_app.then(|| app.parent().unwrap_or(Path::new("")))
+    };
+    match bundle_parent() {
+        Some(p) if p.as_os_str().is_empty() => PathBuf::from("."),
+        Some(p) => p.to_path_buf(),
+        None => exe_dir.to_path_buf(),
+    }
 }
 
 fn in_cargo_target(dir: &Path) -> bool {
@@ -350,6 +409,62 @@ mod tests {
         );
         assert!(paths.can_build());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The macOS kit: the launcher inside `OpenBF.app`, and the release
+    /// folder (the tools, the built game, `openbf_data/`) beside the bundle.
+    #[test]
+    fn the_mac_kit_looks_beside_its_app_bundle() {
+        let dir = scratch("mac_kit");
+        let exe = dir
+            .join("OpenBF.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("openbf-launcher");
+        let paths = LauncherPaths::from_exe(&exe, None);
+        assert_eq!(paths.exe_dir, dir);
+        assert_eq!(paths.game_out, dir.join(format!("openbf{EXE_SUFFIX}")));
+        assert_eq!(paths.data_dir, dir.join("openbf_data"));
+        assert!(!paths.translocated);
+        let tools = dir.join("openbf_data").join("tools");
+        std::fs::create_dir_all(tools.join("python").join("bin")).unwrap();
+        for name in ["bake", "game"] {
+            std::fs::write(tools.join(format!("{name}{EXE_SUFFIX}")), b"stub").unwrap();
+        }
+        assert_eq!(paths.tools_dirs(), std::slice::from_ref(&tools));
+        assert!(paths.can_build());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Only `<name>.app/Contents/MacOS` is a bundle; any other folder is the
+    /// release folder itself.
+    #[test]
+    fn only_an_app_bundle_moves_the_release_folder() {
+        for (exe_dir, release) in [
+            ("/k/OpenBF.app/Contents/MacOS", "/k"),
+            ("/k/Other.APP/Contents/MacOS", "/k"),
+            ("OpenBF.app/Contents/MacOS", "."),
+            ("/k/Contents/MacOS", "/k/Contents/MacOS"),
+            ("/k/OpenBF.app/MacOS", "/k/OpenBF.app/MacOS"),
+            ("/k/OpenBF", "/k/OpenBF"),
+        ] {
+            assert_eq!(
+                release_dir(Path::new(exe_dir)),
+                Path::new(release),
+                "{exe_dir}"
+            );
+        }
+    }
+
+    /// A quarantined bundle that macOS opened from its read-only copy.
+    #[test]
+    fn a_translocated_bundle_is_noticed() {
+        let exe = Path::new(
+            "/private/var/folders/xy/T/AppTranslocation/0A1B-2C3D/d/OpenBF.app/Contents/MacOS/openbf-launcher",
+        );
+        assert!(LauncherPaths::from_exe(exe, None).translocated);
+        let kit = Path::new("/Users/p/Documents/OpenBF/OpenBF.app/Contents/MacOS/openbf-launcher");
+        assert!(!LauncherPaths::from_exe(kit, None).translocated);
     }
 
     /// A newer release unpacked over a built game: its game binary differs

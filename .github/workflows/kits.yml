@@ -1,0 +1,181 @@
+# The kits: what a player on Windows or on a Mac needs to build OpenBF from
+# their own copy of the games, one zip each. A kit holds the setup launcher,
+# the bake, the bare game binary and the setup's tools (ffmpeg with the
+# Vorbis encoder, a Python that runs from the kit's folder). No game
+# content: the launcher bakes the player's own copy on their machine.
+#
+# Windows kit layout (only the launcher at the top, so it is the file to open):
+#   OpenBF/openbf-launcher.exe
+#   OpenBF/README-FIRST.txt
+#   OpenBF/openbf_data/tools/{bake,game,ffmpeg}.exe, python/, kit-version.txt
+#
+# macOS kit layout (Apple Silicon only; the launcher in an app bundle so it
+# opens without a Terminal window, the release folder beside it):
+#   OpenBF/OpenBF.app/Contents/MacOS/openbf-launcher
+#   OpenBF/README-FIRST.txt
+#   OpenBF/openbf_data/tools/{bake,game,ffmpeg}, python/bin/python3, kit-version.txt
+#
+# Run it by hand (Actions > Kits > Run workflow; the zips are the run's
+# artifacts) or push a `kit-*` tag (both also attached to one pre-release).
+# Peers must run the same build: both kits come from the same commit, whose
+# first 12 hex digits are the game's build id.
+name: Kits
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["kit-*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      FFMPEG_VERSION: "9.1"
+      PYTHON_VERSION: "3.12.10"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Build the launcher, the bake and the game
+        working-directory: engine
+        run: cargo build --release --locked -p launcher -p bake -p game
+
+      - name: Fetch ffmpeg and Python
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $ff = "ffmpeg-$env:FFMPEG_VERSION-essentials_build"
+          Invoke-WebRequest "https://github.com/GyanD/codexffmpeg/releases/download/$env:FFMPEG_VERSION/$ff.zip" -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip ffmpeg
+          Invoke-WebRequest "https://www.python.org/ftp/python/$env:PYTHON_VERSION/python-$env:PYTHON_VERSION-embed-amd64.zip" -OutFile python.zip
+
+      - name: Assemble the kit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $sha = "${{ github.sha }}".Substring(0, 12)
+          $kit = "OpenBF"
+          $tools = "$kit/openbf_data/tools"
+          New-Item -ItemType Directory -Force $tools | Out-Null
+          Copy-Item engine/target/release/openbf-launcher.exe $kit/
+          Copy-Item engine/target/release/bake.exe, engine/target/release/game.exe $tools/
+          $exe = Get-ChildItem ffmpeg -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          Copy-Item $exe.FullName $tools/
+          $license = Join-Path $exe.Directory.Parent.FullName "LICENSE"
+          if (Test-Path $license) { Copy-Item $license "$tools/ffmpeg-LICENSE.txt" }
+          Expand-Archive python.zip "$tools/python"
+          Copy-Item scripts/windows_kit/README-FIRST.txt $kit/
+          Set-Content "$tools/kit-version.txt" $sha
+          $zip = "OpenBF-windows-$sha.zip"
+          Compress-Archive -Path $kit -DestinationPath $zip
+          "KIT=$zip" | Out-File -Append $env:GITHUB_ENV
+
+      - name: Check the kit's tools
+        shell: pwsh
+        run: |
+          $tools = "OpenBF/openbf_data/tools"
+          $encoders = & "$tools/ffmpeg.exe" -hide_banner -encoders
+          if (-not ($encoders | Select-String "libvorbis")) { throw "ffmpeg has no libvorbis encoder: the bake cannot write the game's sound" }
+          & "$tools/python/python.exe" -I -c "import sys, argparse, struct, json, hashlib, re; assert sys.version_info >= (3, 10); print(sys.version)"
+          if ($LASTEXITCODE -ne 0) { throw "the embedded Python does not run the setup's scripts" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.KIT }}
+          path: ${{ env.KIT }}
+
+  macos:
+    # Apple Silicon (arm64) only: every Mac sold since 2021. Intel Macs are
+    # not supported (README-FIRST says so).
+    runs-on: macos-latest
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # A static ffmpeg 9.1 for Apple Silicon (martin-riedl.de, configured
+      # --enable-libvorbis, GPL v3), pinned by its URL and hash.
+      FFMPEG_URL: https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip
+      FFMPEG_SHA256: 1f66e9a690a7f1c9e60b012379f8869c11818d1797f45b21dbb2f2564ba61ae1
+      # python-build-standalone: a CPython that runs from whatever folder
+      # it is unpacked into (python/bin/python3).
+      PYTHON_URL: https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz
+      PYTHON_SHA256: 608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      - name: Build the launcher, the bake and the game
+        working-directory: engine
+        run: cargo build --release --locked -p launcher -p bake -p game
+
+      - name: Fetch ffmpeg and Python
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o ffmpeg.zip "$FFMPEG_URL"
+          curl -fsSL --retry 3 -o python.tar.gz "$PYTHON_URL"
+          echo "$FFMPEG_SHA256  ffmpeg.zip" | shasum -a 256 -c
+          echo "$PYTHON_SHA256  python.tar.gz" | shasum -a 256 -c
+
+      - name: Assemble the kit
+        run: |
+          set -euo pipefail
+          sha="${GITHUB_SHA:0:12}"
+          zip=$(scripts/macos_kit/assemble.sh engine/target/release ffmpeg.zip python.tar.gz "$sha" .)
+          echo "KIT=${zip#./}" >> "$GITHUB_ENV"
+          echo "SHA12=$sha" >> "$GITHUB_ENV"
+
+      # The zip unpacked again elsewhere: ffmpeg's libvorbis, Python, Apple
+      # Silicon binaries linking only macOS, the game's build id, the
+      # bundle's signature, and the kit's own launcher finding every tool.
+      - name: Check the kit's tools
+        run: scripts/macos_kit/check.sh "$KIT" "$SHA12" "$RUNNER_TEMP/unpacked"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.KIT }}
+          path: ${{ env.KIT }}
+
+  release:
+    # One job attaches both zips, so the two kits never race to create the
+    # tag's release.
+    if: startsWith(github.ref, 'refs/tags/kit-')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OpenBF-*
+          path: kits
+          merge-multiple: true
+
+      - name: Attach both kits to a pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: kits/*.zip
+          fail_on_unmatched_files: true
+          prerelease: true
+          body: |
+            The OpenBF kits, built from the same commit (players on either
+            one play together). Each contains no game content; you need your
+            own Star Wars Battlefront II (Classic, 2005).
+
+            - Windows: `OpenBF-windows-*.zip`. Unzip it and open
+              `openbf-launcher.exe` (README-FIRST.txt says how).
+            - Mac (Apple Silicon): `OpenBF-macos-*.zip`. Unzip it and follow
+              README-FIRST.txt: it unlocks the download and fetches the
+              game's files through Steam.

@@ -322,6 +322,10 @@ fn main() -> Result<()> {
             "--headless-setup" => {
                 return run_headless_setup(&args[1..]);
             }
+            "--check-kit" => {
+                let ok = launcher::kit::check(&LauncherPaths::discover());
+                std::process::exit(i32::from(!ok));
+            }
             _ => {}
         }
     }

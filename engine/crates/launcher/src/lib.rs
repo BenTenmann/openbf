@@ -7,6 +7,7 @@
 //! directory convention.
 
 pub mod config;
+pub mod kit;
 pub mod paths;
 pub mod pipeline;
 pub mod runner;

@@ -83,9 +83,11 @@ fn tool_responds(program: impl AsRef<OsStr>, args: &[impl AsRef<OsStr>]) -> bool
 }
 
 /// A Python 3.10+ interpreter and the arguments that select it: a
-/// release's shipped one (`tools/python/python(.exe)` in a tools folder,
-/// [`LauncherPaths::tools_dirs`]) first, else one on `PATH`.
-fn find_python(tools: &[PathBuf]) -> Result<(PathBuf, &'static [&'static str])> {
+/// release's shipped one in a tools folder ([`LauncherPaths::tools_dirs`])
+/// first, else one on `PATH`. The Windows kit ships Python's embeddable
+/// build (`python/python.exe`), the macOS kit python-build-standalone's
+/// relocatable one (`python/bin/python3`).
+pub(crate) fn find_python(tools: &[PathBuf]) -> Result<(PathBuf, &'static [&'static str])> {
     #[cfg(target_os = "windows")]
     let candidates: &[(&str, &[&str])] = &[("py", &["-3"]), ("python", &[]), ("python3", &[])];
     #[cfg(not(target_os = "windows"))]
@@ -94,7 +96,13 @@ fn find_python(tools: &[PathBuf]) -> Result<(PathBuf, &'static [&'static str])> 
     const VERSION_CHECK: &str = "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)";
     let shipped = tools
         .iter()
-        .map(|d| d.join("python").join(format!("python{EXE_SUFFIX}")))
+        .flat_map(|d| {
+            let python = d.join("python");
+            [
+                python.join(format!("python{EXE_SUFFIX}")),
+                python.join("bin").join("python3"),
+            ]
+        })
         .filter(|p| p.is_file())
         .map(|p| (p.into_os_string(), &[][..]));
     let on_path = candidates
@@ -111,12 +119,28 @@ fn find_python(tools: &[PathBuf]) -> Result<(PathBuf, &'static [&'static str])> 
         .context("Python 3.10+ not found on PATH (required for mission generation during setup)")
 }
 
+/// The `ffmpeg` the setup starts must run and carry the libvorbis encoder:
+/// the bake writes the game's sound with it, and one without it (plain
+/// Homebrew ffmpeg) fails only minutes into the bake.
 fn check_ffmpeg() -> Result<()> {
-    if tool_responds("ffmpeg", &["-version"]) {
-        Ok(())
-    } else {
+    if !tool_responds("ffmpeg", &["-version"]) {
         bail!("ffmpeg not found on PATH (required for audio/video conversion during setup)")
     }
+    if !ffmpeg_encodes_vorbis("ffmpeg") {
+        bail!("the ffmpeg on PATH has no libvorbis encoder (the bake writes the game's sound with it)")
+    }
+    Ok(())
+}
+
+/// True when `ffmpeg -encoders` lists libvorbis.
+pub(crate) fn ffmpeg_encodes_vorbis(ffmpeg: impl AsRef<OsStr>) -> bool {
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-encoders"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut cmd).output().is_ok_and(|out| {
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("libvorbis")
+    })
 }
 
 /// Shared execution context passed through every stage of the pipeline.
@@ -293,6 +317,7 @@ pub fn run_setup(
     })?;
     let launcher_exe = std::env::current_exe().context("locating launcher executable")?;
 
+    paths.release_quarantine();
     check_ffmpeg()?;
     let (python_bin, python_extra) = find_python(&paths.tools_dirs())?;
 
@@ -535,5 +560,27 @@ fn cleanup_stale_temps(data_dir: &Path) {
         {
             let _ = std::fs::remove_dir_all(&p);
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The macOS kit's Python (python-build-standalone's
+    /// `python/bin/python3`) is taken from a tools folder before any on PATH.
+    #[test]
+    fn a_shipped_relocatable_python_comes_first() {
+        let tools = std::env::temp_dir().join(format!("openbf_python_{}", std::process::id()));
+        let bin = tools.join("python").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let python = bin.join("python3");
+        std::fs::write(&python, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&python, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (found, extra) = find_python(std::slice::from_ref(&tools)).unwrap();
+        assert_eq!(found, python);
+        assert!(extra.is_empty());
+        let _ = std::fs::remove_dir_all(&tools);
     }
 }

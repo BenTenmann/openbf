@@ -428,9 +428,16 @@ impl LauncherApp {
                     self.build = Some(handle);
                 }
                 if !can_build {
+                    // A quarantined macOS app runs from a read-only copy
+                    // with nothing of the kit beside it.
+                    let why = if self.paths.translocated {
+                        "macOS locked this copy: see \"Unlock\" in README-FIRST"
+                    } else {
+                        "bake or game binary not found"
+                    };
                     ui.add_space(10.0);
                     ui.label(
-                        egui::RichText::new("bake or game binary not found")
+                        egui::RichText::new(why)
                             .font(regular_font(12.5))
                             .color(DOT_MISSING),
                     );

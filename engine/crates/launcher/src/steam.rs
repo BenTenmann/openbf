@@ -5,9 +5,25 @@
 //! `steamapps/common` folder named for Battlefront that holds the game's
 //! PC data ([`resolve_pc_lvl_dir`]: the setup checks it again before a
 //! build, and refuses a release it cannot use).
+//!
+//! Steam for Mac will not install these Windows-only games. Its console's
+//! `download_depot <app> <depot>` fetches their files all the same, into
+//! `steamapps/content/app_<app>/depot_<depot>` beside the Steam binary
+//! (inside `Steam.AppBundle` on a Mac); those downloads are found too
+//! ([`find_depot`]). The macOS kit's README walks a player through it.
 
 use crate::pipeline::scan::{resolve_pc_lvl_dir, GameId};
 use std::path::{Path, PathBuf};
+
+/// The classic games' Steam app ids: Battlefront II (Classic, 2005) and
+/// Battlefront (Classic, 2004). A console download lands in
+/// `steamapps/content/app_<id>`.
+fn steam_app_id(game: GameId) -> u32 {
+    match game {
+        GameId::Bf1 => 1_058_020,
+        GameId::Bf2 => 6060,
+    }
+}
 
 /// Steam's install folders on this machine, those that exist.
 pub fn steam_roots() -> Vec<PathBuf> {
@@ -110,11 +126,57 @@ fn named_battlefront(dir: &Path) -> bool {
     })
 }
 
-/// The classic games' Steam installs on this machine: (Battlefront I,
-/// Battlefront II).
+/// Every folder Steam's console may download depots into, those that
+/// exist: `steamapps/content` in each library, and in the Steam binary's
+/// own folder inside each root's `Steam.AppBundle` (a Mac's).
+pub fn content_dirs(roots: &[PathBuf], libraries: &[PathBuf]) -> Vec<PathBuf> {
+    let bundled = roots.iter().map(|r| {
+        r.join("Steam.AppBundle")
+            .join("Steam")
+            .join("Contents")
+            .join("MacOS")
+    });
+    let mut out: Vec<PathBuf> = Vec::new();
+    for base in libraries.iter().cloned().chain(bundled) {
+        let dir = base.join("steamapps").join("content");
+        if dir.is_dir() && !out.contains(&dir) {
+            out.push(dir);
+        }
+    }
+    out
+}
+
+/// The first console download of `game` in `content_dirs`: a
+/// `app_<id>/depot_<n>` folder that holds that game's PC data (a language
+/// depot alone does not).
+pub fn find_depot(content_dirs: &[PathBuf], game: GameId) -> Option<PathBuf> {
+    let app = format!("app_{}", steam_app_id(game));
+    content_dirs.iter().find_map(|content| {
+        let mut depots: Vec<PathBuf> = std::fs::read_dir(content.join(&app))
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_dir()
+                    && p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with("depot_"))
+            })
+            .collect();
+        depots.sort();
+        depots
+            .into_iter()
+            .find(|d| resolve_pc_lvl_dir(d, game).is_ok())
+    })
+}
+
+/// The classic games on this machine from Steam, installed or downloaded
+/// through its console: (Battlefront I, Battlefront II).
 pub fn find_installs() -> (Option<PathBuf>, Option<PathBuf>) {
-    let libs = libraries(&steam_roots());
-    (find_game(&libs, GameId::Bf1), find_game(&libs, GameId::Bf2))
+    let roots = steam_roots();
+    let libs = libraries(&roots);
+    let content = content_dirs(&roots, &libs);
+    let find = |game: GameId| find_game(&libs, game).or_else(|| find_depot(&content, game));
+    (find(GameId::Bf1), find(GameId::Bf2))
 }
 
 #[cfg(test)]
@@ -184,5 +246,29 @@ mod tests {
         assert_eq!(find_game(&libs, GameId::Bf1), None, "no Battlefront I data");
         let _ = std::fs::remove_dir_all(&root);
         let _ = std::fs::remove_dir_all(&other);
+    }
+
+    /// A Mac's console download (`download_depot 6060 6061`) inside Steam's
+    /// app bundle; a depot of the same app without the game's data (the
+    /// DirectX redistributable's), listed first, is passed over.
+    #[test]
+    fn a_console_download_is_found_in_the_steam_bundle() {
+        let root = scratch("depot");
+        let content = root.join("Steam.AppBundle/Steam/Contents/MacOS/steamapps/content");
+        std::fs::create_dir_all(content.join("app_6060/depot_228990/Redist")).unwrap();
+        let depot = content.join("app_6060/depot_6061");
+        for f in ["CORE.LVL", "MISSION.LVL", "INGAME.LVL"] {
+            lvl(&depot.join("GameData/Data/_LVL_PC").join(f));
+        }
+        let roots = std::slice::from_ref(&root);
+        let dirs = content_dirs(roots, &libraries(roots));
+        assert_eq!(dirs, std::slice::from_ref(&content));
+        assert_eq!(find_depot(&dirs, GameId::Bf2), Some(depot));
+        assert_eq!(
+            find_depot(&dirs, GameId::Bf1),
+            None,
+            "no Battlefront I download"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
