@@ -658,6 +658,34 @@ impl Peer {
         self.clock_s
     }
     /// The guests connected to the host, by slot.
+    /// The team a guest entering a running round fights on: the one the
+    /// round's setup gave it, found by its slot or, for a player back on a
+    /// new slot, by its name. A Galactic Conquest battle seats each player
+    /// on their campaign side, which a late load or a reconnect must keep.
+    /// A guest the setup does not name, or one it left to the side select,
+    /// joins the side with fewer humans ([`TEAM_AUTO`]).
+    fn joining_team(&self, slot: u8) -> u8 {
+        let (Some(setup), Some(guest)) = (&self.setup, self.guests.get(&slot)) else {
+            return TEAM_AUTO;
+        };
+        let name = guest.name.as_str();
+        let by_slot = setup
+            .humans
+            .iter()
+            .find(|h| h.slot == slot && h.name == name);
+        let by_name = || {
+            setup
+                .humans
+                .iter()
+                .find(|h| !name.is_empty() && h.name == name)
+        };
+        by_slot
+            .or_else(by_name)
+            .and_then(|h| h.team)
+            .filter(|t| *t < 2)
+            .unwrap_or(TEAM_AUTO)
+    }
+
     pub fn guests(&self) -> &BTreeMap<u8, Guest> {
         &self.guests
     }
@@ -864,10 +892,8 @@ impl Peer {
                 tick,
             } if round_id == self.round_id => {
                 self.reported.remove(&slot);
-                link.host(HostCommand::AddHuman {
-                    slot,
-                    team: TEAM_AUTO,
-                });
+                let team = self.joining_team(slot);
+                link.host(HostCommand::AddHuman { slot, team });
                 out.push(Notice::GuestCaughtUp { slot, tick });
             }
             NetEvent::PeerLoaded { .. }
@@ -2084,7 +2110,10 @@ mod tests {
         assert!(
             matches!(
                 out.as_slice(),
-                [Notice::GuestLoaded { slot: 1 }, Notice::GuestLoaded { slot: 2 }]
+                [
+                    Notice::GuestLoaded { slot: 1 },
+                    Notice::GuestLoaded { slot: 2 }
+                ]
             ),
             "only the log's notices: nothing to compare with yet: {out:?}"
         );

@@ -497,7 +497,13 @@ pub enum GcAction {
     UnlockUnit(GcUnitClass),
     BuyBonus(GcBonus),
     EquipBonus(Option<GcBonus>),
+    /// The side whose turn it is is done. `[ours]` With several players on
+    /// it, each one's End Turn marks them done and the turn passes when
+    /// all of them are ([`GcState::ending`]).
     EndTurn,
+    /// `[ours]` A player who ended the turn takes it back, while partners
+    /// still play it.
+    KeepPlaying,
     AutoResolvePendingBattle,
     /// A side in the pending battle plays one of its cards for it, or none
     /// (`ifs_freeform_battle_card` AcceptBonus / Skip). Either side's
@@ -506,6 +512,18 @@ pub enum GcAction {
         side: GcFaction,
         card: Option<GcBonus>,
     },
+}
+
+/// Who made a change in [`GcState::recent`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    /// A player's move, by slot.
+    By(u8),
+    /// The AI, a battle, a seat.
+    Game,
+    /// A player ending the turn, or taking that back: nothing on the map
+    /// changes, so it never makes a partner's move stale.
+    Mark,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -544,10 +562,19 @@ pub struct GcState {
     #[serde(default)]
     pub revision: u64,
     /// The last [`RECENT_CHANGES`] changes: the revision each made and who
-    /// made it (`None`: the AI, a battle, a seat). The host's alone; not
-    /// saved or sent.
+    /// made it. The host's alone; not saved or sent.
     #[serde(skip)]
-    recent: std::collections::VecDeque<(u64, Option<u8>)>,
+    recent: std::collections::VecDeque<(u64, Change)>,
+    /// `[ours]` The players (slots) on the side whose turn it is who have
+    /// ended it: the turn passes when everyone sitting on that side has
+    /// (several friends share a side; the console seats one player a
+    /// side). Cleared when the turn passes.
+    #[serde(default)]
+    pub ending: Vec<u8>,
+    /// The name the next log line is tagged with: the player whose move it
+    /// records, when their side has partners ([`GcState::apply_for`]).
+    #[serde(skip)]
+    log_by: Option<String>,
     /// A save from before seats: its `play_mode` and `human_faction`, read
     /// once to seat it ([`GcState::seat_legacy`]).
     #[serde(default, rename = "play_mode", skip_serializing)]
@@ -627,6 +654,8 @@ impl GcState {
             legacy_human: None,
             revision: 0,
             recent: std::collections::VecDeque::new(),
+            ending: Vec::new(),
+            log_by: None,
         };
         state.push_log(format!("{} begins! Turn 1.", sc.title));
         state
@@ -691,6 +720,7 @@ impl GcState {
         }
         self.seats.retain(|s| s.slot != slot);
         self.changed(None);
+        self.settle_turn();
         if self.side_waits(seat.side) {
             self.push_log(format!(
                 "{} left; the {} wait for them.",
@@ -755,6 +785,7 @@ impl GcState {
             name: name.to_owned(),
             side,
         });
+        self.ending.clear();
         self.changed(None);
     }
 
@@ -766,6 +797,7 @@ impl GcState {
         if self.seats.is_empty() {
             self.seats.push(GcSeat::local(self.first_side));
         }
+        self.ending.clear();
         self.changed(None);
     }
 
@@ -859,6 +891,7 @@ impl GcState {
             }
         }
         self.settle_cards();
+        self.settle_turn();
     }
 
     pub fn scenario(&self) -> &'static GcScenarioDef {
@@ -1021,8 +1054,12 @@ impl GcState {
 
     /// A new revision, made by `by` (`None`: the AI, a battle, a seat).
     fn changed(&mut self, by: Option<u8>) {
+        self.record(by.map_or(Change::Game, Change::By));
+    }
+
+    fn record(&mut self, change: Change) {
         self.revision += 1;
-        self.recent.push_back((self.revision, by));
+        self.recent.push_back((self.revision, change));
         while self.recent.len() > RECENT_CHANGES {
             self.recent.pop_front();
         }
@@ -1039,7 +1076,10 @@ impl GcState {
             return false;
         }
         let since: Vec<_> = self.recent.iter().filter(|(r, _)| *r > seen).collect();
-        since.len() as u64 == self.revision - seen && since.iter().all(|(_, by)| *by == Some(slot))
+        since.len() as u64 == self.revision - seen
+            && since
+                .iter()
+                .all(|(_, c)| matches!(c, Change::Mark) || *c == Change::By(slot))
     }
 
     /// Player `slot`'s action, made on revision `seen`: refused when
@@ -1054,9 +1094,16 @@ impl GcState {
             if !self.sits_on(slot, side) {
                 return Err("You do not command that side.".to_owned());
             }
-            self.apply(side, action)?;
+            self.log_by = self.partner_name(slot, side);
+            let played = self.apply(side, action);
+            self.log_by = None;
+            played?;
             self.changed(Some(slot));
             return Ok(());
+        }
+        // Taking back an ended turn changes nothing on the map.
+        if action == GcAction::KeepPlaying {
+            return self.keep_playing(slot);
         }
         if !self.current_for(slot, seen) {
             return Err(STALE_MOVE.to_owned());
@@ -1064,9 +1111,112 @@ impl GcState {
         let actor = self
             .actor_for(slot)
             .ok_or_else(|| "Pick a side first.".to_owned())?;
-        self.apply(actor, action)?;
+        if action == GcAction::EndTurn {
+            return self.end_turn_for(slot, actor);
+        }
+        if action != GcAction::AutoResolvePendingBattle {
+            self.log_by = self.partner_name(slot, actor);
+        }
+        let applied = self.apply(actor, action);
+        self.log_by = None;
+        applied?;
+        // A player who moves is still playing the turn.
+        self.ending.retain(|&s| s != slot);
         self.changed(Some(slot));
         Ok(())
+    }
+
+    /// Player `slot` ends `side`'s turn (theirs: [`GcState::actor_for`]):
+    /// they are marked done ([`GcState::ending`]), and the turn passes once
+    /// everyone sitting on the side is.
+    fn end_turn_for(&mut self, slot: u8, side: GcFaction) -> Result<(), String> {
+        if self.winner.is_some() {
+            return Err("Campaign is already complete.".to_owned());
+        }
+        if side != self.active_faction {
+            return Err("It is not your turn.".to_owned());
+        }
+        if self.pending_battle.is_some() {
+            return Err("Resolve the pending battle before ending your turn.".to_owned());
+        }
+        if self.ending.contains(&slot) {
+            return Ok(());
+        }
+        self.ending.push(slot);
+        if self.turn_done() {
+            self.advance_turn();
+            self.changed(Some(slot));
+        } else {
+            self.record(Change::Mark);
+        }
+        Ok(())
+    }
+
+    /// Player `slot` takes back their End Turn while partners still play.
+    fn keep_playing(&mut self, slot: u8) -> Result<(), String> {
+        let Some(i) = self.ending.iter().position(|&s| s == slot) else {
+            return Err("There is no End Turn to take back.".to_owned());
+        };
+        self.ending.remove(i);
+        self.record(Change::Mark);
+        Ok(())
+    }
+
+    /// Whether everyone sitting on the side whose turn it is has ended it.
+    fn turn_done(&self) -> bool {
+        let side = self.active_faction;
+        let mut on = self
+            .seats
+            .iter()
+            .filter(|s| s.side == side)
+            .map(|s| s.slot)
+            .peekable();
+        on.peek().is_some() && on.all(|slot| self.ending.contains(&slot))
+    }
+
+    /// After seats change: players no longer on the side whose turn it is
+    /// lose their End Turn, and the turn passes when everyone still on it
+    /// had ended it (the last one still playing left).
+    fn settle_turn(&mut self) {
+        let side = self.active_faction;
+        let seats = &self.seats;
+        self.ending
+            .retain(|&slot| seats.iter().any(|s| s.slot == slot && s.side == side));
+        if !self.ending.is_empty()
+            && self.pending_battle.is_none()
+            && self.winner.is_none()
+            && self.turn_done()
+        {
+            self.advance_turn();
+        }
+    }
+
+    /// Whether `slot` has ended the turn ([`GcState::ending`]).
+    pub fn has_ended(&self, slot: u8) -> bool {
+        self.ending.contains(&slot)
+    }
+
+    /// The names on the side whose turn it is that have not ended it yet,
+    /// in seating order.
+    pub fn still_playing(&self) -> Vec<&str> {
+        self.seats
+            .iter()
+            .filter(|s| s.side == self.active_faction && !self.ending.contains(&s.slot))
+            .map(|s| s.name.as_str())
+            .collect()
+    }
+
+    /// `slot`'s name for the log, when `side` has several players: whose
+    /// move a line records.
+    fn partner_name(&self, slot: u8, side: GcFaction) -> Option<String> {
+        if self.seats.iter().filter(|s| s.side == side).count() < 2 {
+            return None;
+        }
+        self.seats
+            .iter()
+            .find(|s| s.slot == slot && s.side == side)
+            .map(|s| s.name.clone())
+            .filter(|n| !n.is_empty())
     }
 
     /// Apply an action for `actor` (the AI's, a test's) if it may act now.
@@ -1264,6 +1414,7 @@ impl GcState {
                 self.advance_turn();
                 Ok(())
             }
+            GcAction::KeepPlaying => Err("Only a player takes back an ended turn.".to_owned()),
         }
     }
 
@@ -1424,6 +1575,7 @@ impl GcState {
     }
 
     fn advance_turn(&mut self) {
+        self.ending.clear();
         let next = self.active_faction.opponent();
         let income = self.turn_income(next);
         self.credits[next.index()] += income;
@@ -1633,6 +1785,10 @@ impl GcState {
     }
 
     fn push_log(&mut self, msg: String) {
+        let msg = match self.log_by.take() {
+            Some(name) => format!("{name}: {msg}"),
+            None => msg,
+        };
         self.log.push(msg);
         if self.log.len() > 24 {
             let excess = self.log.len() - 24;
@@ -1960,6 +2116,8 @@ mod tests {
         st.apply_for(1, r, GcAction::UnlockUnit(GcUnitClass::Heavy))
             .unwrap();
         st.apply_for(1, r, GcAction::EndTurn).unwrap();
+        assert_eq!(st.active_faction, GcFaction::Side0, "the partner plays on");
+        st.apply_for(0, st.revision, GcAction::EndTurn).unwrap();
         assert_eq!(st.active_faction, GcFaction::Side1);
 
         // The AI side's move (as `run_ai_turn` makes them) overtakes a move
@@ -2002,8 +2160,14 @@ mod tests {
 
     /// `side` attacks the nearest enemy planet or fleet it can reach.
     fn attack(st: &mut GcState, side: GcFaction) {
-        let order = st
-            .fleets
+        let order = attack_order(st, side);
+        st.apply_action(side, order).unwrap();
+        assert!(st.pending_battle.is_some());
+    }
+
+    /// The move of `side`'s that attacks the nearest enemy it can reach.
+    fn attack_order(st: &GcState, side: GcFaction) -> GcAction {
+        st.fleets
             .iter()
             .filter(|f| f.owner == side)
             .find_map(|f| {
@@ -2018,9 +2182,127 @@ mod tests {
                         to_planet: to,
                     })
             })
-            .expect("an attack in reach");
-        st.apply_action(side, order).unwrap();
+            .expect("an attack in reach")
+    }
+
+    /// Three friends a side, as a six-player game seats them.
+    fn three_a_side() -> Vec<GcSeat> {
+        let host = GcSeat {
+            slot: 0,
+            name: "host".to_owned(),
+            side: GcFaction::Side0,
+        };
+        let mut seats = vec![host, guest(1, GcFaction::Side0), guest(2, GcFaction::Side0)];
+        seats.extend((3..6).map(|slot| guest(slot, GcFaction::Side1)));
+        seats
+    }
+
+    fn end_turn(st: &mut GcState, slot: u8) {
+        st.apply_for(slot, st.revision, GcAction::EndTurn).unwrap();
+    }
+
+    /// `[ours]` A side's turn passes when every player on it has ended it,
+    /// so one partner cannot end it under the others. An End Turn never
+    /// makes a partner's move stale; a player who moves again is playing
+    /// again, and one who ended may take it back.
+    #[test]
+    fn a_shared_turn_passes_when_every_partner_has_ended_it() {
+        let mut st = GcState::new(0, three_a_side(), 3);
+        st.credits[0] = 10_000;
+        let r = st.revision;
+        st.apply_for(1, r, GcAction::EndTurn).unwrap();
+        assert_eq!(st.active_faction, GcFaction::Side0, "two partners play on");
+        assert!(st.has_ended(1));
+        assert_eq!(st.still_playing(), vec!["host", "guest2"]);
+        st.apply_for(2, r, GcAction::UnlockUnit(GcUnitClass::Heavy))
+            .expect("a partner's End Turn is not a move on the map");
+
+        st.apply_for(1, st.revision, GcAction::KeepPlaying).unwrap();
+        assert!(!st.has_ended(1), "taken back");
+        assert!(st.apply_for(1, st.revision, GcAction::KeepPlaying).is_err());
+
+        end_turn(&mut st, 0);
+        end_turn(&mut st, 1);
+        st.apply_for(0, st.revision, GcAction::BuyBonus(GcBonus::Leader))
+            .unwrap();
+        assert!(!st.has_ended(0), "moving again is playing again");
+        assert_eq!(st.still_playing(), vec!["host", "guest2"]);
+        end_turn(&mut st, 0);
+        end_turn(&mut st, 0);
+        assert_eq!(st.active_faction, GcFaction::Side0, "a second press is one");
+        end_turn(&mut st, 2);
+        assert_eq!(st.active_faction, GcFaction::Side1, "all three ended it");
+        assert!(st.ending.is_empty());
+        assert_eq!(st.still_playing(), vec!["guest3", "guest4", "guest5"]);
+        assert_eq!(
+            st.apply_for(0, st.revision, GcAction::EndTurn),
+            Err("It is not your turn.".to_owned())
+        );
+    }
+
+    /// The last partner still playing leaving passes the turn; one who
+    /// moves to the other side no longer counts; one joining the side
+    /// mid-turn is waited for.
+    #[test]
+    fn a_shared_turn_follows_its_players_coming_and_going() {
+        let mut st = GcState::new(0, three_a_side(), 3);
+        end_turn(&mut st, 0);
+        end_turn(&mut st, 1);
+        st.step_away(2);
+        assert_eq!(
+            st.active_faction,
+            GcFaction::Side1,
+            "everyone left on the side had ended it"
+        );
+
+        end_turn(&mut st, 3);
+        st.seat(3, "guest3", Some(GcFaction::Side0));
+        assert!(!st.has_ended(3), "an End Turn stays with its side");
+        st.seat(6, "late", Some(GcFaction::Side1));
+        end_turn(&mut st, 4);
+        end_turn(&mut st, 5);
+        assert_eq!(st.active_faction, GcFaction::Side1, "the newcomer plays on");
+        assert_eq!(st.still_playing(), vec!["late"]);
+        end_turn(&mut st, 6);
+        assert_eq!(st.active_faction, GcFaction::Side0);
+    }
+
+    /// An attack ends the side's turn once its battle is over, whoever of
+    /// the partners had ended it before.
+    #[test]
+    fn an_attack_ends_a_shared_turn_after_its_battle() {
+        let mut st = GcState::new(0, three_a_side(), 3);
+        end_turn(&mut st, 1);
+        end_turn(&mut st, 2);
+        let order = attack_order(&st, GcFaction::Side0);
+        st.apply_for(0, st.revision, order).unwrap();
         assert!(st.pending_battle.is_some());
+        // A won space battle over a planet may lead on to its ground battle.
+        assert_eq!(st.active_faction, GcFaction::Side0, "the battle first");
+        while st.pending_battle.is_some() {
+            st.resolve_battle(GcFaction::Side0);
+        }
+        assert_eq!(st.active_faction, GcFaction::Side1);
+        assert!(st.ending.is_empty());
+    }
+
+    /// With partners on a side, the log names whose move each line records;
+    /// a side of one needs no names.
+    #[test]
+    fn the_log_names_whose_move_it_was_when_a_side_has_partners() {
+        let mut st = GcState::new(0, three_a_side(), 3);
+        st.credits[0] = 10_000;
+        st.apply_for(1, st.revision, GcAction::BuyBonus(GcBonus::Leader))
+            .unwrap();
+        let line = st.log.last().unwrap();
+        assert!(line.starts_with("guest1: "), "{line}");
+
+        let mut one = GcState::new(0, vec![three_a_side().remove(0)], 3);
+        one.credits[0] = 10_000;
+        one.apply_for(0, one.revision, GcAction::BuyBonus(GcBonus::Leader))
+            .unwrap();
+        let line = one.log.last().unwrap();
+        assert!(!line.starts_with("host: "), "{line}");
     }
 
     /// The battle-card step (`ifs_freeform_battle_card`): the AI side plays

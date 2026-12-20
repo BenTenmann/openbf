@@ -1109,11 +1109,26 @@ impl GcScreen {
         self.open(Popup::Summary);
     }
 
+    /// The summary's Accept: End Turn, or `[ours]` Keep Playing once this
+    /// player has ended it and partners still play ([`GcState::ending`]).
     fn confirm_end_turn(&mut self, out: &mut GcUiOutcome) {
         self.popup = None;
-        if self.dispatch(GcAction::EndTurn, out) {
+        let action = if self.local_has_ended() {
+            GcAction::KeepPlaying
+        } else {
+            GcAction::EndTurn
+        };
+        if self.dispatch(action, out) {
             self.validate_cursor();
         }
+    }
+
+    /// Whether this machine's player has ended the turn while partners on
+    /// its side still play it.
+    fn local_has_ended(&self) -> bool {
+        self.state
+            .as_ref()
+            .is_some_and(|st| st.has_ended(self.local_slot))
     }
 
     /// Apply a local action (or emit `MpAction` if we are a multiplayer
@@ -1227,6 +1242,21 @@ impl GcScreen {
             format!("Waiting for {} to return", named(st.away_names(side)))
         } else {
             format!("Waiting for {}", self.side_name(st.era, side))
+        }
+    }
+
+    /// `[ours]` What this player waits for once they have ended the turn:
+    /// the partners still playing it.
+    fn partners_text(&self, st: &GcState) -> String {
+        let names: Vec<&str> = st
+            .still_playing()
+            .into_iter()
+            .filter(|n| !n.is_empty())
+            .collect();
+        if names.is_empty() {
+            "Waiting for your partners to end the turn".to_owned()
+        } else {
+            format!("Waiting for {} to end the turn", names.join(", "))
         }
     }
 
@@ -1746,10 +1776,15 @@ impl GcScreen {
                 help(page::HelpKey::Accept, accept),
                 help(page::HelpKey::Misc, self.t("common.delete", "Delete")),
             ],
-            // `ifs_freeform_summary` f0: Accept "End Turn", Back hidden.
+            // `ifs_freeform_summary` f0: Accept "End Turn", Back hidden;
+            // `[ours]` "Keep Playing" takes an ended turn back.
             Some(Popup::Summary) if can_act => vec![help(
                 page::HelpKey::Accept,
-                self.t("ifs.freeform.newturn", "End Turn"),
+                if self.local_has_ended() {
+                    "Keep Playing".to_owned()
+                } else {
+                    self.t("ifs.freeform.newturn", "End Turn")
+                },
             )],
             Some(Popup::Summary) => Vec::new(),
             // `ifs_freeform_battle` f0: Accept "Attack" for the attacker,
@@ -1980,6 +2015,8 @@ impl GcScreen {
             pg.help = help;
             if !can_act && st.winner.is_none() {
                 pg.notice = Some(self.waiting_text(&st, st.active_faction));
+            } else if st.has_ended(self.local_slot) {
+                pg.notice = Some(self.partners_text(&st));
             }
         }
         if let Some((n, _)) = &self.notice {
@@ -2613,6 +2650,57 @@ mod tests {
                 } if seen == seen_now
             ),
             "sent with the revision it was made on, not applied"
+        );
+    }
+
+    /// `[ours]` A guest sharing its side with two partners ends the turn,
+    /// waits for the partners it names, and may take its End Turn back.
+    #[test]
+    fn a_guest_ends_a_shared_turn_and_may_take_it_back() {
+        let mut st = GcState::new(
+            0,
+            vec![GcSeat {
+                slot: 0,
+                name: "host".to_owned(),
+                side: GcFaction::Side0,
+            }],
+            1,
+        );
+        st.seat(1, "guest", Some(GcFaction::Side0));
+        st.seat(2, "Max", Some(GcFaction::Side0));
+        let mut slot = None;
+        GcScreen::sync_mp_guest(&mut slot, st.clone(), 1, "guest");
+        let s = slot.as_mut().unwrap();
+        assert!(s.local_can_act(), "partners all move on their side's turn");
+        let mut out = GcUiOutcome::None;
+        s.confirm_end_turn(&mut out);
+        assert!(matches!(
+            out,
+            GcUiOutcome::MpAction {
+                action: GcAction::EndTurn,
+                ..
+            }
+        ));
+
+        st.apply_for(1, st.revision, GcAction::EndTurn).unwrap();
+        GcScreen::sync_mp_guest(&mut slot, st.clone(), 1, "guest");
+        let s = slot.as_mut().unwrap();
+        assert!(s.local_can_act() && s.local_has_ended());
+        assert_eq!(
+            s.partners_text(s.state.as_ref().unwrap()),
+            "Waiting for host, Max to end the turn"
+        );
+        let mut out = GcUiOutcome::None;
+        s.confirm_end_turn(&mut out);
+        assert!(
+            matches!(
+                out,
+                GcUiOutcome::MpAction {
+                    action: GcAction::KeepPlaying,
+                    ..
+                }
+            ),
+            "its second Accept takes the End Turn back"
         );
     }
 

@@ -39,7 +39,15 @@ fn reach_host_layout_headless_gpu() {
         ] {
             let mut h = ui::lobby::HostSetup::new(&cheats, 65535);
             h.cheats_allowed = expanded;
-            h.cursor = if port { 1 } else { h.rows().len() - 1 };
+            let port_row = h
+                .row_ids()
+                .iter()
+                .position(|r| *r == ui::lobby::HostRow::Port);
+            h.cursor = if port {
+                port_row.unwrap()
+            } else {
+                h.rows().len() - 1
+            };
             let rows = h.rows();
             let paint = overlay.begin_headless(size, 1.0, |ctx| {
                 ui::lobby::draw_host_page(

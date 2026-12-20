@@ -4,15 +4,19 @@
 //! the viewer himself get none.
 //!
 //! Rules:
-//! - A name shows only while the viewer's camera has a direct line of
-//!   sight to the head: the AI's own sight test (`core::perception::los_seat`:
+//! - A teammate (a human on the viewer's side) always carries a marker, an
+//!   arrow over the head in the HUD's friend colour: through walls and
+//!   terrain, at any distance, so friends find each other. His name sits
+//!   over the arrow, also through walls, faded with distance as below.
+//! - An enemy's name shows only while the viewer's camera has a direct line
+//!   of sight to the head: the AI's own sight test (`core::perception::los_seat`:
 //!   the terrain, then the world's ORDNANCE bodies and vehicle hulls, past
 //!   the viewer's and the target's own vehicles and turret buildings), never
-//!   through walls or terrain.
-//! - The sight ray is cast at most every [`CHECK_EVERY`] seconds per player
-//!   (staggered by slot), and never past [`GONE_AT`]; between checks the last
-//!   answer holds.
-//! - It fades with distance: full to [`FULL_TO`] m, gone by [`GONE_AT`] m.
+//!   through walls or terrain. An enemy carries no marker.
+//! - The sight ray is cast at most every [`CHECK_EVERY`] seconds per enemy
+//!   player (staggered by slot), and never past [`GONE_AT`]; between checks
+//!   the last answer holds.
+//! - A name fades with distance: full to [`FULL_TO`] m, gone by [`GONE_AT`] m.
 //! - Presentation only: the sim is read, never written, and nothing here
 //!   enters `Sim::hash`.
 
@@ -38,10 +42,13 @@ pub struct NameTag {
     pub name: String,
     /// The anchor point in the world, above the head.
     pub at: Vec3,
-    /// 0..1 from the distance fade.
+    /// The name's opacity, 0..1 from the distance fade (0: no name, the
+    /// marker alone).
     pub alpha: f32,
     /// On the viewer's side (the HUD's friend colour; else enemy).
     pub friend: bool,
+    /// Draw the teammate's arrow (module rules), at any distance.
+    pub marker: bool,
 }
 
 /// The distance fade: 1 to [`FULL_TO`], 0 from [`GONE_AT`], linear between.
@@ -107,35 +114,43 @@ impl NameTags {
         let mut seen = Vec::new();
         let mut out = Vec::new();
         for (slot, h) in candidates(sim, viewer) {
-            seen.push(slot);
             let Some(at) = head(sim, h) else { continue };
-            let alpha = fade(at.distance(eye));
-            let entry = self
-                .checks
-                .entry(slot)
-                // Staggered: each slot's first check its own share of the period.
-                .or_insert((CHECK_EVERY * f32::from(slot % 8) / 8.0, false));
-            if alpha <= 0.0 {
-                *entry = (0.0, false);
-                continue;
-            }
-            entry.0 -= dt;
-            if entry.0 <= 0.0 {
-                entry.1 = sees(sim, eye, viewer, h, at);
-                entry.0 += CHECK_EVERY;
-                entry.0 = entry.0.fmax(0.0);
-            }
-            if !entry.1 {
-                continue;
-            }
-            let Some(name) = name(slot) else { continue };
             let team = sim.units[h.index as usize].team;
+            let friend = viewer_team.is_some_and(|t| sim.allied(t, team));
+            let alpha = fade(at.distance(eye));
+            // A teammate needs no sight of him (module rules).
+            let alpha = if friend {
+                alpha
+            } else {
+                seen.push(slot);
+                let entry = self
+                    .checks
+                    .entry(slot)
+                    // Staggered: each slot's first check its own share of the period.
+                    .or_insert((CHECK_EVERY * f32::from(slot % 8) / 8.0, false));
+                if alpha <= 0.0 {
+                    *entry = (0.0, false);
+                    continue;
+                }
+                entry.0 -= dt;
+                if entry.0 <= 0.0 {
+                    entry.1 = sees(sim, eye, viewer, h, at);
+                    entry.0 += CHECK_EVERY;
+                    entry.0 = entry.0.fmax(0.0);
+                }
+                if !entry.1 {
+                    continue;
+                }
+                alpha
+            };
+            let Some(name) = name(slot) else { continue };
             out.push(NameTag {
                 slot,
                 name,
                 at,
                 alpha,
-                friend: viewer_team.is_some_and(|t| sim.allied(t, team)),
+                friend,
+                marker: friend,
             });
         }
         self.checks.retain(|s, _| seen.contains(s));
@@ -221,14 +236,24 @@ mod tests {
         assert!(shown[0].friend && shown[0].alpha == 1.0);
     }
 
-    /// A wall between the camera and the head hides the name at the next
-    /// check; clear again, it comes back.
+    /// A wall between the camera and an enemy's head hides his name at the
+    /// next check; a teammate behind the same wall keeps his arrow and name.
     #[test]
-    fn name_tags_need_a_line_of_sight() {
+    fn enemy_names_need_a_line_of_sight_and_teammates_do_not() {
         let (mut w, me, friend) = walk_with_humans();
         let e = eye(&w);
-        let at = head(&w.sim, friend).unwrap();
-        assert!(sees(&w.sim, e, me, friend, at));
+        let mine = w.sim.unit(me).unwrap().team;
+        let near = w.sim.unit(friend).unwrap().soldier.pos;
+        let enemy = w
+            .sim
+            .spawn(&UnitSpec {
+                controller: Controller::Player { slot: 2 },
+                player_slot: Some(2),
+                ..UnitSpec::trooper(1 - mine, near + Vec3::new(0.0, 0.0, 2.0))
+            })
+            .expect("an enemy human");
+        let at = head(&w.sim, enemy).unwrap();
+        assert!(sees(&w.sim, e, me, enemy, at));
         let mut tags = NameTags::default();
         let name = |s: u8| Some(format!("P{s}"));
         let step = |tags: &mut NameTags, w: &WalkSim| {
@@ -236,8 +261,14 @@ mod tests {
                 tags.update(&w.sim, me, e, 1.0 / 60.0, &name)
             })
         };
-        assert_eq!(step(&mut tags, &w).len(), 1);
-        // A wall halfway, across the sight line.
+        let shown = step(&mut tags, &w);
+        assert_eq!(shown.len(), 2);
+        let enemy_tag = shown.iter().find(|t| t.slot == 2).unwrap();
+        assert!(
+            !enemy_tag.friend && !enemy_tag.marker,
+            "an enemy has no arrow"
+        );
+        // A wall halfway, across both sight lines.
         let mid = (e + at) * 0.5;
         w.sim
             .collision
@@ -248,8 +279,28 @@ mod tests {
                 },
                 core::collision::Layers::ALL,
             ));
-        assert!(!sees(&w.sim, e, me, friend, at));
-        assert!(step(&mut tags, &w).is_empty(), "hidden behind the wall");
+        assert!(!sees(&w.sim, e, me, enemy, at));
+        assert!(!sees(&w.sim, e, me, friend, head(&w.sim, friend).unwrap()));
+        let shown = step(&mut tags, &w);
+        assert_eq!(shown.len(), 1, "the enemy is hidden behind the wall");
+        assert_eq!(shown[0].slot, 1);
+        assert!(
+            shown[0].marker && shown[0].alpha == 1.0,
+            "the teammate is not"
+        );
+    }
+
+    /// A teammate far past the names' fade keeps his arrow, nameless.
+    #[test]
+    fn a_far_teammate_keeps_his_arrow() {
+        let (w, me, friend) = walk_with_humans();
+        let far = eye(&w) - Vec3::new(GONE_AT + 100.0, 0.0, 0.0);
+        let mut tags = NameTags::default();
+        let shown = tags.update(&w.sim, me, far, 1.0 / 60.0, &|s| Some(format!("P{s}")));
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].slot, 1);
+        assert!(shown[0].marker && shown[0].alpha == 0.0);
+        assert!(head(&w.sim, friend).unwrap().distance(far) > GONE_AT);
     }
 
     /// The projection: ahead lands on the screen, behind does not.

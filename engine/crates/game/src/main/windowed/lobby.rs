@@ -646,10 +646,18 @@ impl App {
                 cheat_policy,
                 lag_comp,
                 awards,
+                galactic_conquest,
             }) => {
                 let opened = self.host_from_shell(max_players, port, cheat_policy, lag_comp);
                 if let Some(n) = self.netplay.as_mut().filter(|_| opened.is_ok()) {
                     n.lobby.awards = awards;
+                    // `[ours]` Hosting Galactic Conquest opens the lobby on
+                    // the campaign screen (its own Back returns to the map
+                    // choice, as the lobby's GALACTIC CONQUEST button does).
+                    if galactic_conquest {
+                        let name = n.profile.name.clone();
+                        n.lobby.gc = Some(super::front::gc::GcScreen::open_mp_host(&name));
+                    }
                 }
                 match opened {
                     Ok(()) => self.enter_lobby(),
@@ -1920,6 +1928,267 @@ pub(crate) mod tests {
         });
         if let Some(n) = host.netplay.take() {
             n.shutdown();
+        }
+    }
+
+    /// Host Game with Galactic Conquest picked opens the lobby on the
+    /// campaign screen, the host's own (it picks the scenario and side).
+    #[test]
+    fn hosting_galactic_conquest_opens_the_lobby_on_the_campaign() {
+        let mut host = app();
+        host.mp_done(MpDone::Host(ui::lobby::HostCommand::Start {
+            max_players: 6,
+            port: free_port(),
+            cheat_policy: 0,
+            lag_comp: true,
+            awards: true,
+            galactic_conquest: true,
+        }));
+        assert!(matches!(host.screen, Screen::Lobby));
+        let n = host.netplay.as_ref().expect("hosting");
+        let gc = n.lobby.gc.as_ref().expect("the campaign screen is open");
+        assert!(gc.mp_session && gc.mp_is_host);
+        host.redraw_lobby(1.0 / 60.0).expect("lobby frame");
+        assert!(host.netplay.as_ref().unwrap().lobby.gc.is_some());
+        host.netplay.take().unwrap().shutdown();
+    }
+
+    /// A friend joins while the host sits on the campaign screen, before
+    /// any battle (the host still choosing a scenario): the guest gets in
+    /// and, once the host has a campaign, is asked for a side.
+    #[test]
+    fn a_guest_joins_while_the_host_is_on_the_campaign_screen() {
+        let port = free_port();
+        let mut host = app();
+        host.mp_done(MpDone::Host(ui::lobby::HostCommand::Start {
+            max_players: 6,
+            port,
+            cheat_policy: 0,
+            lag_comp: true,
+            awards: true,
+            galactic_conquest: true,
+        }));
+        for _ in 0..30 {
+            host.redraw_lobby(1.0 / 60.0).expect("lobby frame");
+        }
+        let mut guest = app();
+        let mut args = guest.lan_args(false);
+        args.addr = Some(format!("127.0.0.1:{port}"));
+        let addr = SocketAddr::from(([127, 0, 0, 1], port));
+        guest.netplay =
+            Some(NetplaySession::join(args, guest.lan_profile(), addr).expect("joining"));
+        guest.enter_lobby();
+        run(&mut host, &mut guest, |_, g| {
+            g.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.state.as_ref())
+                .is_some_and(|s| s.roster.len() == 2)
+        });
+        // The host starts a campaign: the guest's copy opens, seat-less.
+        {
+            use game::gc::{GcFaction, GcSeat, GcState};
+            let gc = host.netplay.as_mut().unwrap().lobby.gc.as_mut().unwrap();
+            let seat = GcSeat {
+                slot: 0,
+                name: "host".into(),
+                side: GcFaction::Side0,
+            };
+            gc.state = Some(GcState::new(0, vec![seat], 1));
+        }
+        run(&mut host, &mut guest, |_, g| {
+            g.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc.as_ref())
+                .is_some_and(|gc| gc.state.is_some())
+        });
+        for a in [&mut host, &mut guest] {
+            a.netplay.take().unwrap().shutdown();
+        }
+    }
+
+    /// Every lobby, frame by frame, until `done` holds (10 s at most).
+    fn run_all(apps: &mut [Box<App>], mut done: impl FnMut(&[Box<App>]) -> bool) {
+        let start = Instant::now();
+        while start.elapsed().as_secs_f32() < 10.0 {
+            if done(apps) {
+                return;
+            }
+            for a in apps.iter_mut() {
+                if matches!(a.screen, Screen::Lobby) {
+                    a.redraw_lobby(1.0 / 60.0).expect("lobby frame");
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        assert!(done(apps), "not reached in 10 s");
+    }
+
+    /// A host's lobby and `guests` players in it, each its own player
+    /// (`guest1`, `guest2`, ...), over UDP on this machine.
+    fn lobby_of(guests: usize) -> Vec<Box<App>> {
+        let port = free_port();
+        let mut host = app();
+        host.profile.name = "host".into();
+        host.host_from_shell(8, port, 0, true).expect("hosting");
+        host.enter_lobby();
+        let mut apps = vec![host];
+        for i in 1..=guests {
+            let mut guest = app();
+            guest.profile.name = format!("guest{i}");
+            let mut args = guest.lan_args(false);
+            args.addr = Some(format!("127.0.0.1:{port}"));
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            let token = 0x6000 + i as u64;
+            let n =
+                NetplaySession::join_as(args, guest.lan_profile(), addr, token).expect("joining");
+            guest.netplay = Some(n);
+            guest.enter_lobby();
+            apps.push(guest);
+        }
+        // The guests see everyone (the host keeps no copy of its own state).
+        run_all(&mut apps, |a| {
+            a[1..].iter().all(|g| {
+                g.netplay
+                    .as_ref()
+                    .and_then(|n| n.lobby.state.as_ref())
+                    .is_some_and(|s| s.roster.len() == guests + 1)
+            })
+        });
+        apps
+    }
+
+    /// Six friends over UDP on this machine, three a side: each guest takes
+    /// its side, two partners moving on one map have the second move
+    /// refused, a side's turn passes only once all three have ended it, and
+    /// a partner who drops while the others had ended it passes the turn
+    /// and is kept by name, the side played on by the two left.
+    #[test]
+    fn six_players_share_two_sides_and_end_each_turn_together() {
+        use game::gc::{GcAction, GcBonus, GcFaction, GcSeat, GcState, STALE_MOVE};
+        let mut apps = lobby_of(5);
+        let slot = |a: &App| a.netplay.as_ref().unwrap().peer.local_slot;
+        let slots: Vec<u8> = apps.iter().map(|a| slot(a)).collect();
+        {
+            let seat = GcSeat {
+                slot: 0,
+                name: "host".into(),
+                side: GcFaction::Side0,
+            };
+            let mut st = GcState::new(0, vec![seat], 1);
+            st.credits = [10_000, 10_000];
+            let mut gc = super::super::front::gc::GcScreen::from_active(st);
+            gc.mp_session = true;
+            gc.mp_is_host = true;
+            apps[0].netplay.as_mut().unwrap().lobby.gc = Some(gc);
+        }
+        let state = |a: &App| {
+            a.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc.as_ref())
+                .and_then(|g| g.state.clone())
+        };
+        let notice = |a: &App| {
+            a.netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc.as_ref())
+                .and_then(|gc| gc.notice())
+                .map(str::to_owned)
+        };
+        let send = |a: &mut App, action: GcAction| {
+            let seen = state(a).unwrap().revision;
+            a.netplay.as_mut().unwrap().send_gc_action(action, seen);
+        };
+        run_all(&mut apps, |a| a.iter().all(|x| state(x).is_some()));
+
+        let side = |i: usize| {
+            if i < 3 {
+                GcFaction::Side0
+            } else {
+                GcFaction::Side1
+            }
+        };
+        for (i, a) in apps.iter_mut().enumerate().skip(1) {
+            a.netplay.as_mut().unwrap().send_gc_seat(Some(side(i)));
+        }
+        run_all(&mut apps, |a| {
+            a.iter().all(|x| {
+                state(x).is_some_and(|s| (0..6).all(|i| s.side_of(slots[i]) == Some(side(i))))
+            })
+        });
+
+        // Partners 1 and 2 buy at once on the same map: one is refused.
+        for i in [1, 2] {
+            send(&mut apps[i], GcAction::BuyBonus(GcBonus::Leader));
+        }
+        run_all(&mut apps, |a| {
+            [1, 2]
+                .into_iter()
+                .filter(|&i| notice(&a[i]).as_deref() == Some(STALE_MOVE))
+                .count()
+                == 1
+        });
+        assert_eq!(
+            state(&apps[0]).unwrap().owned_bonuses[0],
+            vec![GcBonus::Leader],
+            "one bonus bought"
+        );
+        // Everyone looks again: the map with the bonus reaches every guest.
+        let host_rev = state(&apps[0]).unwrap().revision;
+        run_all(&mut apps, |a| {
+            a.iter()
+                .all(|x| state(x).is_some_and(|s| s.revision == host_rev))
+        });
+
+        // Side 1's turn passes when the host and both partners have ended it.
+        for i in [1, 2] {
+            send(&mut apps[i], GcAction::EndTurn);
+        }
+        run_all(&mut apps, |a| {
+            state(&a[1]).is_some_and(|s| s.ending.len() == 2 && s.still_playing() == ["host"])
+        });
+        assert_eq!(state(&apps[0]).unwrap().active_faction, GcFaction::Side0);
+        {
+            let gc = apps[0].netplay.as_mut().unwrap().lobby.gc.as_mut().unwrap();
+            let st = gc.state.as_mut().unwrap();
+            let seen = st.revision;
+            st.apply_for(0, seen, GcAction::EndTurn).unwrap();
+        }
+        run_all(&mut apps, |a| {
+            a.iter()
+                .all(|x| state(x).is_some_and(|s| s.active_faction == GcFaction::Side1))
+        });
+
+        // On side 2, partners 3 and 4 end the turn and 5 drops: the turn
+        // passes, and 5 is kept by name while its side plays on.
+        for i in [3, 4] {
+            send(&mut apps[i], GcAction::EndTurn);
+        }
+        run_all(&mut apps, |a| {
+            state(&a[0]).is_some_and(|s| s.ending.len() == 2)
+        });
+        let five = apps[0]
+            .netplay
+            .as_ref()
+            .unwrap()
+            .peer
+            .guests()
+            .get(&slots[5])
+            .unwrap()
+            .name
+            .clone();
+        apps[5].netplay.take().unwrap().shutdown();
+        apps[5].screen = Screen::Shell;
+        run_all(&mut apps, |a| {
+            state(&a[0]).is_some_and(|s| {
+                s.active_faction == GcFaction::Side0
+                    && s.away_names(GcFaction::Side1) == [five.as_str()]
+                    && !s.side_waits(GcFaction::Side1)
+            })
+        });
+        for mut a in apps {
+            if let Some(n) = a.netplay.take() {
+                n.shutdown();
+            }
         }
     }
 

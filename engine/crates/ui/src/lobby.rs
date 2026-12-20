@@ -5,7 +5,9 @@
 //! sessions, the profile and the drawing order.
 //!
 //! Rules:
-//! - Host setup: max players 2..=16 (default 8), the UDP port (a text box),
+//! - Host setup: what to play (Instant Action, the default, or Galactic
+//!   Conquest: the lobby then opens on the campaign), max players 2..=16
+//!   (default 8), the UDP port (a text box),
 //!   the cheat policy (Off, or Allowed with one row per cheat) and lag
 //!   compensation on or off, and the award policy (LAN §5b: Awards On, the
 //!   single player's default, lets each player's own earned awards apply;
@@ -83,6 +85,8 @@ fn on_off(on: bool) -> Option<String> {
 /// Host Game's rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostRow {
+    /// What to play: Instant Action or Galactic Conquest.
+    Game,
     MaxPlayers,
     Port,
     CheatPolicy,
@@ -104,6 +108,8 @@ pub enum HostCommand {
         lag_comp: bool,
         /// Earned awards apply (each player's own); false: nobody's.
         awards: bool,
+        /// The lobby opens on Galactic Conquest (else Instant Action).
+        galactic_conquest: bool,
     },
     Back,
 }
@@ -111,6 +117,8 @@ pub enum HostCommand {
 /// Host Game's setup page (module rules).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostSetup {
+    /// Galactic Conquest is chosen (else Instant Action).
+    pub galactic_conquest: bool,
     pub max_players: u8,
     pub port: String,
     /// The policy is Allowed (else Off: guests may not ask for any).
@@ -137,6 +145,7 @@ impl HostSetup {
     /// switched to Allowed.
     pub fn new(cheats: &[(&'static str, &'static str)], default_port: u16) -> Self {
         Self {
+            galactic_conquest: false,
             max_players: DEFAULT_MAX_PLAYERS,
             port: default_port.to_string(),
             cheats_allowed: false,
@@ -151,7 +160,12 @@ impl HostSetup {
     }
 
     pub fn row_ids(&self) -> Vec<HostRow> {
-        let mut v = vec![HostRow::MaxPlayers, HostRow::Port, HostRow::CheatPolicy];
+        let mut v = vec![
+            HostRow::Game,
+            HostRow::MaxPlayers,
+            HostRow::Port,
+            HostRow::CheatPolicy,
+        ];
         if self.cheats_allowed {
             v.extend((0..self.cheats.len()).map(HostRow::Cheat));
         }
@@ -163,6 +177,17 @@ impl HostSetup {
         self.row_ids()
             .into_iter()
             .map(|r| match r {
+                HostRow::Game => PageRow::plain(
+                    "Game",
+                    Some(
+                        if self.galactic_conquest {
+                            "Galactic Conquest"
+                        } else {
+                            "Instant Action"
+                        }
+                        .into(),
+                    ),
+                ),
                 HostRow::MaxPlayers => {
                     PageRow::plain("Max Players", Some(self.max_players.to_string()))
                 }
@@ -244,6 +269,7 @@ impl HostSetup {
                     self.max_players =
                         (self.max_players as i32 + side).clamp(lo as i32, hi as i32) as u8
                 }
+                HostRow::Game => self.galactic_conquest = !self.galactic_conquest,
                 HostRow::CheatPolicy => self.cheats_allowed = !self.cheats_allowed,
                 HostRow::Cheat(i) => self.cheats[i].2 = !self.cheats[i].2,
                 HostRow::Awards => self.awards = !self.awards,
@@ -256,6 +282,7 @@ impl HostSetup {
             return None;
         }
         match row {
+            HostRow::Game => self.galactic_conquest = !self.galactic_conquest,
             HostRow::CheatPolicy => self.cheats_allowed = !self.cheats_allowed,
             HostRow::Cheat(i) => self.cheats[i].2 = !self.cheats[i].2,
             HostRow::Awards => self.awards = !self.awards,
@@ -273,6 +300,7 @@ impl HostSetup {
                     cheat_policy: self.cheat_policy(),
                     lag_comp: self.lag_comp,
                     awards: self.awards,
+                    galactic_conquest: self.galactic_conquest,
                 });
             }
             HostRow::Back => {

@@ -292,6 +292,43 @@ fn netplay_award_policy_applies_to_every_slot() {
 
 use super::apply::apply_game;
 
+/// A guest the round's setup put on a team (a Galactic Conquest battle
+/// seats each player on their campaign side) keeps it when it enters the
+/// round late, against the auto rule that would even the teams.
+#[test]
+fn netplay_a_late_guest_keeps_the_team_its_setup_gave_it() {
+    let mut s = setup();
+    s.humans[0].team = Some(0);
+    s.humans.push(HumanSeat {
+        slot: 1,
+        name: "Guest".into(),
+        team: Some(0),
+        ..seat(1)
+    });
+    let mut v = VirtualNet::new(
+        7,
+        LinkParams {
+            latency: Micros::from_millis(20),
+            jitter: Micros::from_millis(0),
+            loss: 0.0,
+            duplicate: 0.0,
+            reorder: 0.0,
+        },
+        "test-build",
+        seat(0).profile.encode(),
+        fixture_builder(),
+    );
+    v.host_load(&s);
+    assert!(v.run_until(5_000, |v| v.host_tick() >= 30));
+    v.join("Guest", 42, seat(1).profile.encode(), 15.0);
+    let teams = |v: &VirtualNet| v.nodes[0].walk.as_ref().map(|w| w.sim.humans_per_team());
+    assert!(
+        v.run_until(15_000, |v| teams(v).is_some_and(|h| h[0] + h[1] >= 2)),
+        "the guest entered the round"
+    );
+    assert_eq!(teams(&v), Some([2, 0]), "with the host, as its setup says");
+}
+
 /// Two peers in virtual time on the fixture battle: a guest joins mid-round
 /// (catch-up from the log, `AddHuman`), plays, then leaves (`RemoveHuman`);
 /// both peers' hashes agree on every tick both stepped.

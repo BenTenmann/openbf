@@ -173,7 +173,9 @@ How it is played (`game/src/main/windowed/lobby.rs`):
 
 - Main → Multiplayer: LAN Host Game, LAN Join Game, and Online dimmed with
   "Online play needs a dedicated server — not available yet".
-- Host Game: max players 2-16 (default 8), the UDP port, the guests'
+- Host Game: the game (Instant Action, or Galactic Conquest: the lobby then
+  opens on the campaign screen, §12), max players 2-16 (default 8), the UDP
+  port, the guests'
   cheat policy (Off, or an allowed list with a row per cheat) and lag
   compensation on or off; then the host's own Instant Action screen is the
   lobby, with a roster panel (name, ping, addon, team, ready) and Kick.
@@ -447,10 +449,15 @@ cheats.
 
 - In multiplayer, and later splitscreen, a human player's name is drawn above
   their head.
-- It shows only with direct line of sight: the same visibility ray the game
-  uses for other sight checks, never through walls or terrain. It also fades
-  with distance.
-- Bots show no name.
+- An enemy's name shows only with direct line of sight: the same visibility
+  ray the game uses for other sight checks, never through walls or terrain.
+  It also fades with distance.
+- `[ours]` A teammate (a human on your side) always has an arrow over their
+  head in the HUD's friend colour, through walls and at any distance, so
+  friends find each other (asked for by the maintainer, December 20, 2026).
+  Their name sits over the arrow, also through walls, fading with distance
+  as above (`game::name_tags`).
+- Bots show no name and no arrow.
 
 **Teams.** As now, every player picks a side on the side screen at the start
 of a round. There is nothing more for now.
@@ -813,11 +820,30 @@ them in arrival order. Battles are ordinary lockstep rounds (§4) carrying the
 campaign's modifiers (`RoundSetup::gc`). Internet play is over Tailscale or any
 VPN that reaches the host (§3, join by address).
 
+- **Starting one**: Host Game's first row, Game, picks Galactic Conquest, and
+  the lobby opens on the campaign screen, where the host picks the scenario
+  (or a save) and its side. From an Instant Action lobby the host's GALACTIC
+  CONQUEST button (top left) opens the same screen; its Back returns there.
+
 - **Seats** (`GcSeat`, the console's sides screen `ifs_freeform_sides`): each
   player sits on side 1 or side 2 (`GameRequest::GcSeat`); a side nobody sits on
   is played by the host's AI. Any player seated on the side whose turn it is may
   move (`GcState::may_act`); one player on both sides is a shared screen. In a
   battle each player fights for their seat's side (`GcState::battle_team`).
+- **Several players a side** (a friend group of up to six, three a side;
+  `[ours]`, the console seats one player a side):
+  - Each player's End Turn marks them done (`GcState::ending`). The turn passes
+    when everyone sitting on the side is, so one partner cannot end it under
+    the others. The map shows the others "Waiting for Max, Tom to end the
+    turn", and a player who ended may take it back (`GcAction::KeepPlaying`,
+    the summary's "Keep Playing").
+  - A player who moves again is playing again (their mark goes). A partner's
+    mark never makes another's move stale: marks change nothing on the map.
+  - A partner leaving or switching sides drops their mark. When everyone left
+    on the side had ended the turn, it passes (`GcState::settle_turn`).
+    Someone joining the side mid-turn is waited for.
+  - With partners on a side, the log names whose move each line records
+    ("Tom: Republic fleet relocated to Kashyyyk.").
 - **Away players** (`GcAway`, kept by name: slots change between sessions): a
   guest who drops is away. A side whose players are all away waits for them:
   nobody moves it, the AI included (`GcState::side_waits`); a battle waits for
@@ -835,6 +861,11 @@ VPN that reaches the host (§3, join by address).
   refuses it when another player's change came after (`GcState::apply_for`,
   `STALE_MOVE`); the player's own earlier moves do not count. The refusal goes
   to that guest alone (`GameNotice::GcRefused`) and shows on its galaxy map.
+- **Late and returning players in a battle**: a guest that enters a running
+  round (it loaded after the start barrier, or reconnected on a new slot) is
+  added on the team the round's setup gave it, found by slot or else by name
+  (`Peer::joining_team`). Without that it took the team with fewer humans,
+  which in a campaign battle can be the enemy's.
 - **Battles** (the console's `ifs_freeform_battle` and `_battle_card`): any
   move that starts a battle puts every player on the battle screen. Each side
   in it chooses one of its cards or none (`GcAction::PlayCard`, either side's
@@ -848,10 +879,16 @@ VPN that reaches the host (§3, join by address).
 - **A drawn battle** (equal reinforcements at the time limit) goes to the
   defender, who held (`GcState::battle_winner`, `[ours]`); without a rule the
   battle would stay pending and be fought again.
-- **Tests**: the rules (`game::gc` tests), the screens (`front::gc` tests),
-  host and guest lobbies over loopback UDP (`windowed::lobby` tests: seats,
-  stale moves, cards, rejoining) and a campaign battle between two peers in
-  the `virtual_net` harness on the real map, in lockstep to its result, with
-  both peers ending on the same campaign (`main/gc_net_tests.rs`).
+- **Tests**:
+  - the rules (`game::gc` tests, including shared turns);
+  - the screens (`front::gc` tests);
+  - host and guest lobbies over loopback UDP (`windowed::lobby` tests): seats,
+    stale moves, cards and rejoining, and six players three a side ending
+    turns together with a partner dropping;
+  - a campaign battle in the `virtual_net` harness on the real map, in
+    lockstep to its result, with every peer ending on the same campaign.
+    It runs between two peers and between six, three a side, with each on
+    its own side's team (`main/gc_net_tests.rs`);
+  - a late guest keeping its setup team (`netplay::tests`).
 - **Not yet**: a networked battle played through on two machines.
 

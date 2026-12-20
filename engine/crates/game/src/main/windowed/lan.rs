@@ -348,11 +348,21 @@ impl NetplaySession {
 
     /// Joins the host at `host`.
     pub fn join(args: LanArgs, profile: PlayerProfile, host: std::net::SocketAddr) -> Result<Self> {
-        let build = game::netplay::build_id();
-        let transport = UdpTransport::client().context("bind a UDP port")?;
         // One token per game process (LAN §4.5): a rejoin reclaims the slot
         // and name the host keeps for it.
-        let token = game::netplay::lobby::session_token();
+        Self::join_as(args, profile, host, game::netplay::lobby::session_token())
+    }
+
+    /// [`NetplaySession::join`] as the player `token` names: a test's
+    /// several players in one process.
+    pub(super) fn join_as(
+        args: LanArgs,
+        profile: PlayerProfile,
+        host: std::net::SocketAddr,
+        token: u64,
+    ) -> Result<Self> {
+        let build = game::netplay::build_id();
+        let transport = UdpTransport::client().context("bind a UDP port")?;
         let mut config = ClientConfig::new(build.clone(), profile.name.clone(), token);
         config.profile = profile.encode();
         let content = game::netplay::ContentManifest::scan(&args.assets);
@@ -1422,16 +1432,20 @@ pub(super) fn draw_meter(ctx: &ui::egui::Context, m: &NetMeter, quality: Option<
 
 /// Draws the other players' names over their heads (LAN §5b,
 /// `game::name_tags`): the HUD's friend or enemy colour, faded with
-/// distance, under the HUD's own panels.
+/// distance, under the HUD's own panels. A teammate's arrow points down at
+/// his head, its tip on the name's anchor, and his name sits over it.
 pub(super) fn draw_name_tags(
     ctx: &ui::egui::Context,
     tags: &[game::name_tags::NameTag],
     view_proj: glam::Mat4,
 ) {
-    use ui::egui::{Align2, Color32, Id, LayerId, Order};
+    use ui::egui::{pos2, vec2, Align2, Color32, Id, LayerId, Order, Shape, Stroke};
     let screen = ctx.content_rect();
     let painter = ctx.layer_painter(LayerId::new(Order::Background, Id::new("name_tags")));
     let [enemy, _, friend] = ui::hud::RETICLE_COLORS;
+    // The arrow's half width and height, a share of the screen's height.
+    let half = core::fmath::FloatExt::fmax(screen.height() * 0.014, 6.0);
+    let tall = half * 1.4;
     for t in tags {
         let Some([x, y]) =
             game::name_tags::to_screen(view_proj, t.at, [screen.width(), screen.height()])
@@ -1439,8 +1453,31 @@ pub(super) fn draw_name_tags(
             continue;
         };
         let rgb = if t.friend { friend } else { enemy };
+        let mut pos = screen.min + vec2(x, y);
+        if t.marker {
+            let arrow = |at: ui::egui::Pos2| {
+                vec![
+                    pos2(at.x - half, at.y - tall),
+                    pos2(at.x + half, at.y - tall),
+                    at,
+                ]
+            };
+            painter.add(Shape::convex_polygon(
+                arrow(pos + vec2(1.5, 1.5)),
+                Color32::from_black_alpha(150),
+                Stroke::NONE,
+            ));
+            painter.add(Shape::convex_polygon(
+                arrow(pos),
+                Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+                Stroke::new(1.5_f32, Color32::from_black_alpha(220)),
+            ));
+            pos.y -= tall + half * 0.4;
+        }
+        if t.alpha <= 0.0 {
+            continue;
+        }
         let a = (t.alpha * 255.0).round() as u8;
-        let pos = screen.min + ui::egui::vec2(x, y);
         let font = ui::typography::egui_font(ctx, &ui::typography::LIST);
         let name = ui::typography::LIST.case.apply(&t.name);
         painter.text(
@@ -1685,6 +1722,64 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The over-head names drawn on the GPU (`name_tags`): two teammates'
+    /// arrows, one near with his name over it and one far (the arrow
+    /// alone), and an enemy's name with no arrow. Writes
+    /// `NAME_TAGS_OUT/name-tags-WxH.png`.
+    #[test]
+    #[ignore = "requires GPU, NAME_TAGS_ASSETS and an owned NAME_TAGS_OUT directory"]
+    fn name_tags_headless_gpu() {
+        use game::name_tags::NameTag;
+        let assets = std::path::PathBuf::from(std::env::var_os("NAME_TAGS_ASSETS").unwrap());
+        let out = std::path::PathBuf::from(std::env::var_os("NAME_TAGS_OUT").unwrap());
+        std::fs::create_dir_all(&out).unwrap();
+        let fonts = game::hud_feed::menu_face(&assets);
+        let cam = render::Camera {
+            position: glam::Vec3::ZERO,
+            ..render::Camera::default()
+        };
+        let tag = |slot, name: &str, at, alpha, friend| NameTag {
+            slot,
+            name: name.into(),
+            at,
+            alpha,
+            friend,
+            marker: friend,
+        };
+        let tags = [
+            tag(1, "Max", glam::Vec3::new(-3.0, 0.5, -10.0), 1.0, true),
+            tag(2, "Tom", glam::Vec3::new(6.0, 2.0, -120.0), 0.0, true),
+            tag(3, "Rival", glam::Vec3::new(3.0, 0.5, -14.0), 1.0, false),
+        ];
+        for size in [[1920u32, 1080u32], [640, 480]] {
+            let vp = cam.view_proj(size[0] as f32 / size[1] as f32);
+            let mut renderer = render::Renderer::new_headless(size[0], size[1]).unwrap();
+            let mut overlay =
+                ui::overlay::EguiOverlay::headless(renderer.device(), render::HEADLESS_FORMAT);
+            ui::typography::face::install(overlay.ctx(), &fonts);
+            let paint = overlay.begin_headless(size, 1.0, |ctx| draw_name_tags(ctx, &tags, vp));
+            renderer
+                .render_with_overlay(
+                    &render::Camera::default(),
+                    &[],
+                    [0.25, 0.3, 0.35, 1.0],
+                    Some(&mut |dev, q, enc, target, size| {
+                        overlay.paint(&paint, dev, q, enc, target, size)
+                    }),
+                )
+                .unwrap();
+            let (rgba, _, _) = renderer.capture_rgba().unwrap();
+            image::save_buffer(
+                out.join(format!("name-tags-{}x{}.png", size[0], size[1])),
+                &rgba,
+                size[0],
+                size[1],
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| (*s).to_owned()).collect()

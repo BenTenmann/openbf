@@ -168,12 +168,14 @@ fn host_layout_port_focus_editing_submission_and_mouse_access() {
             modifiers: Default::default(),
         }],
     );
+    let port_row = h.row_ids().iter().position(|r| *r == HostRow::Port);
     assert_eq!(
-        draw.clicked,
-        Some(1),
+        draw.clicked, port_row,
         "an unfocused port row can be selected with the mouse"
     );
-    // The same menu edge used by both keys and the pad arrives on Port.
+    // The same menu edge used by both keys and the pad arrives on Port
+    // (from Max Players, the row above it).
+    h.cursor = port_row.unwrap() - 1;
     h.step(press(|i| i.down = true));
     let (_, draw) = host_frame(&ctx, &mut h, vec![]);
     assert!(draw.text_focus);
@@ -226,6 +228,7 @@ fn host_setup_defaults_ranges_and_cheat_policy() {
     assert_eq!(
         labels,
         [
+            "Game",
             "Max Players",
             "UDP Port",
             "Cheats for Guests",
@@ -234,6 +237,9 @@ fn host_setup_defaults_ranges_and_cheat_policy() {
             "Back"
         ]
     );
+    assert_eq!(h.rows()[0].value.as_deref(), Some("Instant Action"));
+    // The page opens on the Game row; the next row down is Max Players.
+    h.cursor = 1;
     assert_eq!(
         (h.max_players, h.port.as_str(), h.lag_comp),
         (8, "37450", true)
@@ -254,17 +260,17 @@ fn host_setup_defaults_ranges_and_cheat_policy() {
     }
     assert_eq!(h.max_players, 2);
     // Cheats for guests: Allowed adds one row per cheat, all allowed.
-    h.cursor = 2;
+    h.cursor = 3;
     h.step(press(|i| i.confirm = true));
     assert!(h.cheats_allowed);
-    assert_eq!(h.rows().len(), 6 + CHEATS.len());
-    assert_eq!(h.rows()[4].label, "   Infinite Ammo");
+    assert_eq!(h.rows().len(), 7 + CHEATS.len());
+    assert_eq!(h.rows()[5].label, "   Infinite Ammo");
     assert_eq!(h.cheat_policy(), 0b111);
     h.step(press(|i| i.down = true));
     h.step(press(|i| i.down = true));
     h.step(press(|i| i.confirm = true));
     assert_eq!(h.cheat_policy(), 0b101, "ammo switched off");
-    assert_eq!(h.rows()[4].value.as_deref(), Some("Off"));
+    assert_eq!(h.rows()[5].value.as_deref(), Some("Off"));
     let clicks = h.take_clicks();
     assert!(clicks.contains(&MenuSound::Select) && clicks.contains(&MenuSound::Accept));
 }
@@ -278,7 +284,11 @@ fn host_setup_start_checks_the_port() {
         .iter()
         .position(|r| *r == HostRow::Start)
         .unwrap();
-    h.cursor = 1;
+    h.cursor = h
+        .row_ids()
+        .iter()
+        .position(|r| *r == HostRow::Port)
+        .unwrap();
     *h.text_mut().expect("the port row is a text box") = "70000".into();
     h.cursor = start;
     assert!(h.text_mut().is_none());
@@ -303,10 +313,37 @@ fn host_setup_start_checks_the_port() {
             port: 40000,
             cheat_policy: 0,
             lag_comp: true,
-            awards: false
+            awards: false,
+            galactic_conquest: false
         })
     );
     assert_eq!(h.step(press(|i| i.back = true)), Some(HostCommand::Back));
+}
+
+/// The Game row (the page's first) picks Galactic Conquest with a step
+/// or a press, and Start Hosting says so.
+#[test]
+fn host_setup_hosts_galactic_conquest_from_the_game_row() {
+    let mut h = HostSetup::new(&CHEATS, 37450);
+    assert_eq!(h.row_ids()[h.cursor], HostRow::Game, "the page opens on it");
+    h.step(press(|i| i.right = true));
+    assert!(h.galactic_conquest);
+    assert_eq!(h.rows()[0].value.as_deref(), Some("Galactic Conquest"));
+    h.step(press(|i| i.confirm = true));
+    assert!(!h.galactic_conquest, "a press switches it back");
+    h.step(press(|i| i.left = true));
+    h.cursor = h
+        .row_ids()
+        .iter()
+        .position(|r| *r == HostRow::Start)
+        .unwrap();
+    assert!(matches!(
+        h.step(press(|i| i.confirm = true)),
+        Some(HostCommand::Start {
+            galactic_conquest: true,
+            ..
+        })
+    ));
 }
 
 fn found(addr: &str, refusal: Option<&str>) -> FoundRow {
