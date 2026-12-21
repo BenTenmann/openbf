@@ -230,6 +230,24 @@ impl LauncherPaths {
             .with_context(|| format!("writing {}", self.built_from_path().display()))
     }
 
+    /// `openbf_data/built_recipe`: what the built game's data was made from
+    /// ([`crate::pipeline::recipe`]).
+    fn built_recipe_path(&self) -> PathBuf {
+        self.data_dir.join("built_recipe")
+    }
+
+    /// Note the recipe of the data the setup just built.
+    pub fn record_built_recipe(&self, recipe: &str) -> Result<()> {
+        std::fs::write(self.built_recipe_path(), recipe)
+            .with_context(|| format!("writing {}", self.built_recipe_path().display()))
+    }
+
+    /// The recipe of the built game's data; `None` for a build from before
+    /// the note.
+    pub fn built_recipe(&self) -> Option<String> {
+        std::fs::read_to_string(self.built_recipe_path()).ok()
+    }
+
     /// Whether the game binary the built game was packed from has changed
     /// since; false when unknown (a build from before the note).
     fn built_from_changed(&self) -> bool {

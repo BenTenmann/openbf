@@ -77,6 +77,10 @@ pub const MAX_INFO: usize = 1000;
 pub struct HostConfig {
     /// The sim build identity; a client's must match exactly.
     pub build: String,
+    /// When the build was made (its commit's time, Unix seconds; 0 when
+    /// unknown). A client refused for another build gets it in the detail,
+    /// to say whose build is the newer one.
+    pub build_time: u64,
     /// The host player's name (slot 0).
     pub name: String,
     pub profile: Vec<u8>,
@@ -105,6 +109,7 @@ impl HostConfig {
     pub fn new(build: impl Into<String>, name: impl Into<String>) -> Self {
         Self {
             build: build.into(),
+            build_time: 0,
             name: name.into(),
             profile: Vec::new(),
             max_players: DEFAULT_MAX_PLAYERS,
@@ -141,10 +146,12 @@ pub enum NetEvent {
         slot: u8,
         reason: LeaveReason,
     },
-    /// A refused `Hello` (for the log).
+    /// A refused `Hello`: the name and build it gave.
     Refused {
         addr: SocketAddr,
         reason: RejectReason,
+        name: String,
+        build: String,
     },
     Trouble {
         slot: u8,

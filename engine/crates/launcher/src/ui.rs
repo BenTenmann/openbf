@@ -6,6 +6,7 @@
 use crate::config::{GraphicsApi, LauncherConfig, Platform, SourceConfig};
 use crate::paths::{open_folder, LauncherPaths};
 use crate::runner::{is_error_line, BuildHandle, BuildOutcome, BuildProgress};
+use crate::update::{UpdateState, Updater};
 use egui::{
     Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
@@ -79,6 +80,8 @@ pub struct HostActions {
     pub minimize: bool,
     pub close: bool,
     pub launch_and_close: bool,
+    /// A new kit is in place: close and start it ([`LauncherApp::relaunch`]).
+    pub relaunch: bool,
 }
 
 /// Top-level launcher application state.
@@ -90,6 +93,9 @@ pub struct LauncherApp {
     /// The built game is from an older release than the one unpacked now
     /// ([`crate::paths::BuiltStatus::stale`]): it must be built again.
     pub game_outdated: bool,
+    /// The outdated game's data fits the new release: updating only swaps
+    /// the game binary ([`crate::pipeline::recipe`]).
+    quick_update: bool,
     pub built_has_bf1: bool,
     bf1_present: bool,
     bf2_present: bool,
@@ -101,18 +107,27 @@ pub struct LauncherApp {
     last_build: Option<BuildProgress>,
     toast: Option<(String, Instant)>,
     wake: Arc<dyn Fn() + Send + Sync>,
+    /// A kit's Update button ([`crate::update`]); `None` outside a kit.
+    updater: Option<Updater>,
+    /// The new launcher to start once this one closes, after an update.
+    pub relaunch: Option<PathBuf>,
 }
 
 impl LauncherApp {
     pub fn new(paths: LauncherPaths, wake: impl Fn() + Send + Sync + 'static) -> Self {
         let first_run = !paths.config_path.exists();
         let config = LauncherConfig::load(&paths.config_path);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
+        crate::update::tidy(&paths);
+        let updater = crate::update::kit_info(&paths)
+            .map(|kit| Updater::check(paths.clone(), kit, Arc::clone(&wake)));
         let mut app = Self {
             paths,
             config,
             page: None,
             game_ready: false,
             game_outdated: false,
+            quick_update: false,
             built_has_bf1: false,
             bf1_present: false,
             bf2_present: false,
@@ -123,7 +138,9 @@ impl LauncherApp {
             build: None,
             last_build: None,
             toast: None,
-            wake: Arc::new(wake),
+            wake,
+            updater,
+            relaunch: None,
         };
         if first_run {
             app.fill_from_steam();
@@ -157,6 +174,9 @@ impl LauncherApp {
         let built = self.paths.built_status();
         self.game_ready = built.ready && !built.stale;
         self.game_outdated = built.ready && built.stale;
+        // Runs the bake once (for its versions), only when there is a new release.
+        self.quick_update = self.game_outdated
+            && crate::pipeline::recipe::quick_update_ready(&self.paths, &self.config);
         self.built_has_bf1 = built.has_bf1;
         self.bf1_present = self.config.bf1.is_present();
         self.bf2_present = self.config.bf2.is_present();
@@ -166,6 +186,40 @@ impl LauncherApp {
     pub fn cancel_build_if_running(&self) {
         if let Some(handle) = &self.build {
             handle.cancel();
+        }
+        if let Some(updater) = &self.updater {
+            updater.cancel();
+        }
+    }
+
+    /// Every chosen source is there (Battlefront II at least).
+    fn sources_ok(&self) -> bool {
+        let bf1_ok = !self.config.bf1.has_any() || self.bf1_present;
+        self.bf2_present && bf1_ok
+    }
+
+    /// A kit update is downloading or going in place.
+    fn updating(&self) -> bool {
+        self.updater.as_ref().is_some_and(Updater::busy)
+    }
+
+    /// Start building (or updating) the game on a background thread.
+    fn start_build(&mut self) {
+        let wake = Arc::clone(&self.wake);
+        let with_bf1 = self.config.bf1.has_any();
+        let handle = BuildHandle::start(&self.paths, &self.config, move || wake());
+        self.building_with_bf1 = with_bf1;
+        self.last_build = Some(handle.snapshot());
+        self.build = Some(handle);
+    }
+
+    /// This launcher was started by an update ([`crate::update::UPDATED_FLAG`]):
+    /// update the built game to it right away, on the Setup page.
+    pub fn continue_update(&mut self) {
+        self.show_toast("OpenBF is updated");
+        if self.game_outdated && self.can_build && self.sources_ok() {
+            self.page = Some(Page::Setup);
+            self.start_build();
         }
     }
 
@@ -275,6 +329,13 @@ impl LauncherApp {
         let mut actions = HostActions::default();
         self.poll_build();
         let building = self.build.is_some();
+        let updating = self.updating();
+        if let Some(UpdateState::Installed(launcher)) = self.updater.as_ref().map(Updater::state) {
+            if self.relaunch.is_none() {
+                self.relaunch = Some(launcher);
+                actions.relaunch = true;
+            }
+        }
 
         if let Some((_, until)) = &self.toast {
             let now = Instant::now();
@@ -318,7 +379,7 @@ impl LauncherApp {
                 );
                 ui.add_space(25.0);
 
-                let play_enabled = self.game_ready && !building;
+                let play_enabled = self.game_ready && !building && !updating;
                 if sidebar_nav_button(ui, "Play", false, play_enabled) {
                     actions.launch_and_close = true;
                 }
@@ -346,6 +407,7 @@ impl LauncherApp {
                 bottom: 28,
             }))
             .show(ctx, |ui| {
+                self.draw_update_banner(ui, building);
                 match self.page {
                     Some(Page::Setup) => self.draw_setup_page(ui, building),
                     Some(Page::Options) => self.draw_options_page(ui, building),
@@ -402,9 +464,8 @@ impl LauncherApp {
 
         ui.add_space(24.0);
 
-        let bf1_ok = !self.config.bf1.has_any() || self.bf1_present;
-        let sources_ok = self.bf2_present && bf1_ok;
-        let can_build = self.can_build;
+        let sources_ok = self.sources_ok();
+        let can_build = self.can_build && !self.updating();
         let has_build_panel = self.last_build.is_some();
         ui.horizontal(|ui| {
             if building {
@@ -420,14 +481,9 @@ impl LauncherApp {
                     "Build game"
                 };
                 if primary_button(ui, label, Vec2::new(112.0, 32.0), sources_ok && can_build) {
-                    let wake = Arc::clone(&self.wake);
-                    let with_bf1 = self.config.bf1.has_any();
-                    let handle = BuildHandle::start(&self.paths, &self.config, move || wake());
-                    self.building_with_bf1 = with_bf1;
-                    self.last_build = Some(handle.snapshot());
-                    self.build = Some(handle);
+                    self.start_build();
                 }
-                if !can_build {
+                if !self.can_build {
                     // A quarantined macOS app runs from a read-only copy
                     // with nothing of the kit beside it.
                     let why = if self.paths.translocated {
@@ -451,9 +507,13 @@ impl LauncherApp {
                 } else if self.game_outdated && !has_build_panel {
                     ui.add_space(10.0);
                     ui.label(
-                        egui::RichText::new("New version: build again to play")
-                            .font(regular_font(12.5))
-                            .color(DOT_MISSING),
+                        egui::RichText::new(if self.quick_update {
+                            "New version: Update game takes a few seconds"
+                        } else {
+                            "New version: Update game builds it again (about an hour)"
+                        })
+                        .font(regular_font(12.5))
+                        .color(DOT_MISSING),
                     );
                 } else if self.game_ready && !has_build_panel {
                     ui.add_space(10.0);
@@ -518,6 +578,84 @@ impl LauncherApp {
                 let console_h = ui.available_height().max(48.0);
                 draw_fading_console(ui, bar_width, console_h, &snap.lines);
             }
+        }
+    }
+
+    /// A newer kit on GitHub ([`crate::update`]): the Update button, then
+    /// the download's progress. Nothing when there is none.
+    fn draw_update_banner(&mut self, ui: &mut egui::Ui, building: bool) {
+        let Some(updater) = &self.updater else {
+            return;
+        };
+        let state = updater.state();
+        let mb = |bytes: u64| (bytes + 500_000) / 1_000_000;
+        let (text, color, button) = match &state {
+            UpdateState::Checking | UpdateState::UpToDate => return,
+            UpdateState::Available(r) => (
+                format!("A new version of OpenBF is out ({})", r.day()),
+                TEXT_PRIMARY,
+                Some("Update"),
+            ),
+            UpdateState::Downloading { release, done } => (
+                format!(
+                    "Downloading the new version: {} of {} MB",
+                    mb(*done),
+                    mb(release.size)
+                ),
+                TEXT_PRIMARY,
+                None,
+            ),
+            UpdateState::Installing(_) => (
+                "Putting the new version in place\u{2026}".into(),
+                TEXT_PRIMARY,
+                None,
+            ),
+            UpdateState::Installed(_) => (
+                "Starting the new version\u{2026}".into(),
+                TEXT_PRIMARY,
+                None,
+            ),
+            UpdateState::Failed { error, .. } => (
+                format!("The update failed: {error}"),
+                DOT_MISSING,
+                Some("Try again"),
+            ),
+        };
+        let mut clicked = false;
+        ui.horizontal(|ui| {
+            if let Some(label) = button {
+                clicked = primary_button(ui, label, Vec2::new(96.0, 28.0), !building);
+                ui.add_space(10.0);
+            }
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(text)
+                        .font(regular_font(12.5))
+                        .color(color),
+                )
+                .truncate(),
+            );
+        });
+        if let UpdateState::Downloading { release, done } = &state {
+            ui.add_space(8.0);
+            let frac = if release.size > 0 {
+                *done as f32 / release.size as f32
+            } else {
+                0.0
+            };
+            let width = (ui.available_width() - 150.0).max(200.0);
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(width, 4.0), Sense::hover());
+            ui.painter()
+                .rect_filled(bar, CornerRadius::ZERO, Color32::from_rgb(0xe8, 0xe8, 0xe5));
+            let fill = Rect::from_min_size(
+                bar.min,
+                Vec2::new(bar.width() * frac.clamp(0.0, 1.0), bar.height()),
+            );
+            ui.painter().rect_filled(fill, CornerRadius::ZERO, NAV_BAR);
+        }
+        ui.add_space(22.0);
+        if clicked {
+            updater.install();
         }
     }
 

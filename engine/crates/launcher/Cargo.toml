@@ -19,5 +19,6 @@ pollster = { workspace = true }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 ron = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 wgpu = { workspace = true }
 winit = { workspace = true }

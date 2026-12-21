@@ -284,7 +284,7 @@ impl ApplicationHandler<UserEvent> for Host {
                     event_loop.exit();
                     return;
                 }
-                if actions.close {
+                if actions.close || actions.relaunch {
                     self.app.cancel_build_if_running();
                     gpu.window.set_visible(false);
                     self.gpu = None;
@@ -336,9 +336,12 @@ fn main() -> Result<()> {
     event_loop.set_control_flow(ControlFlow::Wait);
     let wake_proxy = event_loop.create_proxy();
     let paths = LauncherPaths::discover();
-    let app = LauncherApp::new(paths, move || {
+    let mut app = LauncherApp::new(paths, move || {
         let _ = wake_proxy.send_event(UserEvent::Wake);
     });
+    if args.iter().any(|a| a == launcher::update::UPDATED_FLAG) {
+        app.continue_update();
+    }
     let mut host = Host {
         gpu: None,
         app,
@@ -348,6 +351,9 @@ fn main() -> Result<()> {
     event_loop.run_app(&mut host).context("running launcher")?;
     if host.launch_on_exit {
         let _ = launcher::runner::launch_game(&host.app.paths, &host.app.config);
+    }
+    if let Some(new) = host.app.relaunch.take() {
+        launcher::update::start_new(&new)?;
     }
     Ok(())
 }

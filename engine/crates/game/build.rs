@@ -5,6 +5,9 @@
 //! differed from it. Re-run when HEAD, the index or a crate's file changes;
 //! `unknown` outside a git checkout.
 //!
+//! `OPENBF_BUILD_TIME` is the commit's time (Unix seconds, `0` outside a
+//! git checkout): a join refused for another build says whose is newer.
+//!
 //! `OPENBF_BUILD_DIFF` (issue #168, LAN builds must match exactly) is a
 //! 64-bit FNV-1a of the uncommitted changes under the same paths, as 16 hex
 //! digits: the tracked diff against HEAD plus every untracked source file's
@@ -60,6 +63,11 @@ fn main() {
     let commit: String = git(&["rev-parse", "HEAD"])
         .map(|h| h.chars().take(12).collect())
         .unwrap_or_else(|| "unknown".into());
+    // The commit's time (Unix seconds), so a refused join can say whose
+    // build is the newer one; 0 outside a git checkout.
+    let time = git(&["show", "-s", "--format=%ct", "HEAD"])
+        .filter(|t| t.parse::<u64>().is_ok())
+        .unwrap_or_else(|| "0".into());
     let status = [&["status", "--porcelain", "-uno"][..], &PATHS[..]].concat();
     let dirty = git(&status).is_some_and(|s| !s.is_empty());
     let untracked_args = [
@@ -108,6 +116,7 @@ fn main() {
         names.map(|n| (n, std::fs::read(n).unwrap_or_default())),
     );
     println!("cargo:rustc-env=OPENBF_BUILD_COMMIT={commit}");
+    println!("cargo:rustc-env=OPENBF_BUILD_TIME={time}");
     println!("cargo:rustc-env=OPENBF_BUILD_DIRTY={}", u8::from(dirty));
     println!("cargo:rustc-env=OPENBF_BUILD_DIFF={diff}");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

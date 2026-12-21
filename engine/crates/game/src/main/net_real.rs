@@ -224,6 +224,7 @@ pub(super) fn host(args: &[String]) -> Result<()> {
     let mut profile = super::net_soak::scripted_profile(0);
     profile.name = a.name.clone().unwrap_or_else(|| "Host".into());
     let mut config = HostConfig::new(game::netplay::build_id(), profile.name.clone());
+    config.build_time = game::netplay::build_time();
     config.profile = profile.encode();
     let mut link: NetSession<HostCore> = NetSession::host(config, transport);
     let mut peer = Peer::host();

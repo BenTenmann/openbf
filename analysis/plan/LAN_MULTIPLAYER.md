@@ -136,8 +136,15 @@ reject reasons are:
 - `BadName`
 
 Each is shown as plain text (`netplay::lobby::reject_text`); `Version`
-names both builds: "The host runs a different openbf build (host: X, you:
-Y)". The player's name is Options → Game Options → Player name (the
+says whose version is newer and names both builds, e.g. "The host has a
+newer version of OpenBF. Update yours: quit, open the OpenBF launcher and
+press Update. (host: X, you: Y)". The host's refusal detail carries its
+build's commit time ("build Y, host built T, host X"; the host's id stays
+last, where older clients read it), so the guest compares commit times; a
+host without one is the older build, and equal times (the same commit with
+other local changes) say only "another version". Protocol mismatches compare
+protocol numbers. The host's lobby names the refused player and both builds
+(`other_build_text`). The player's name is Options → Game Options → Player name (the
 profile's name; 1-24 characters, not only spaces).
 
 ### 4.2 Lobby

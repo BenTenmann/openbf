@@ -123,7 +123,7 @@ verdict:
 
 | Problem | What to do |
 |---|---|
-| **"The host runs a different openbf build"** | Everyone, the host included, builds from the same commit of the public repository and runs `pack.py` again. A build id ending in `+` and a hash has local changes: see `git status`. |
+| **"The host has a newer / an older / another version of OpenBF"** | Everyone, the host included, needs the same build. With a kit, whoever is older opens the OpenBF launcher and presses Update. From source, everyone builds from the same commit of the public repository and runs `pack.py` again. A build id ending in `+` and a hash has local changes: see `git status`. |
 | **No answer from the host** | Check the address and the host's firewall. Make sure the host has started hosting. |
 | **"Your copy of a map plays differently"** | That map stays playable for the others. Pick another map for mixed groups. |
 | **A desync message** | The game rejoins on its own. If the host's game was the one out of sync, it corrects itself and everyone plays on ("The host's game was corrected"); if that happens twice in one round, the round ends and everyone goes to the results. A report is saved under `openbf_data/` next to the game. Please attach it to an issue. |

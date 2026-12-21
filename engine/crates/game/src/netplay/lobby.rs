@@ -20,6 +20,7 @@
 
 use super::ContentManifest;
 use serde::{Deserialize, Serialize};
+use std::cmp::Ordering;
 use ui::shell::{
     Entry, Era, Group, InstantAction, ListCursor, MapEntry, MapPick, Mode, ModePick, Page, Side,
     State, ERAS, GROUPS, MODES,
@@ -139,24 +140,47 @@ pub fn digest_mismatch_text(map: &str, host: &[(String, u64)], ours: &[(&str, u6
     format!("Your copy of {map} plays differently from the host's ({group})")
 }
 
-/// A refused or ended connection as the player reads it.
-pub fn reject_text(reason: net::RejectReason, detail: &str, ours: &str) -> String {
+/// A refused or ended connection as the player reads it. `ours` and
+/// `our_time` are this build's id and commit time ([`super::build_time`]).
+pub fn reject_text(reason: net::RejectReason, detail: &str, ours: &str, our_time: u64) -> String {
     use net::RejectReason as R;
     match reason {
         R::Version => {
-            // The cores say "<theirs>, host <the host's>".
+            // The cores say "<theirs>, host <the host's>"; a host that knows
+            // its build's time also "host built <time>" between the two.
             let host = detail
                 .rsplit_once(", host ")
                 .map_or("unknown", |(_, h)| h)
                 .trim();
-            if detail.starts_with("protocol") {
-                format!(
-                    "The host runs a different openbf build (host: protocol {host}, you: protocol {})",
-                    net::PROTOCOL
+            let (order, host, you) = if detail.starts_with("protocol") {
+                (
+                    host.parse::<u16>().ok().map(|h| h.cmp(&net::PROTOCOL)),
+                    format!("protocol {host}"),
+                    format!("protocol {}", net::PROTOCOL),
                 )
             } else {
-                format!("The host runs a different openbf build (host: {host}, you: {ours})")
-            }
+                let host_time = detail
+                    .split(", ")
+                    .find_map(|p| p.strip_prefix("host built "))
+                    .and_then(|t| t.parse::<u64>().ok());
+                let order = match host_time {
+                    Some(t) if our_time != 0 => Some(t.cmp(&our_time)),
+                    // A host from before the build time is the older build.
+                    None if our_time != 0 && host != "unknown" => Some(Ordering::Less),
+                    _ => None,
+                };
+                (order, host.to_owned(), ours.to_owned())
+            };
+            let what = match order {
+                Some(Ordering::Greater) => {
+                    "The host has a newer version of OpenBF. Update yours: quit, open the OpenBF launcher and press Update."
+                }
+                Some(Ordering::Less) => {
+                    "The host has an older version of OpenBF. Ask them to update: in the OpenBF launcher, press Update."
+                }
+                _ => "The host has another version of OpenBF. Open the OpenBF launcher and press Update if it offers it; the host too.",
+            };
+            format!("{what} (host: {host}, you: {you})")
         }
         R::Full => "The game is full".into(),
         R::Busy => "The host is loading a battle; try again in a moment".into(),
@@ -165,6 +189,19 @@ pub fn reject_text(reason: net::RejectReason, detail: &str, ours: &str) -> Strin
         R::Kicked if !detail.is_empty() => detail.to_owned(),
         R::Kicked => "The host removed you from the game".into(),
     }
+}
+
+/// The host's lobby line for a player refused for another build
+/// ([`net::NetEvent::Refused`]): the host cannot tell whose is newer.
+pub fn other_build_text(name: &str, theirs: &str, ours: &str) -> String {
+    let name = if net::msg::valid_name(name) {
+        name
+    } else {
+        "A player"
+    };
+    format!(
+        "{name} has another version of OpenBF and could not join (theirs: {theirs}, yours: {ours}). Press Update in the OpenBF launcher."
+    )
 }
 
 /// The player name to use: the profile's when it is valid

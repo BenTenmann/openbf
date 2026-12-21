@@ -97,6 +97,13 @@ pub fn build_id() -> String {
     }
 }
 
+/// When the build's commit was made (Unix seconds; 0 when unknown). A join
+/// refused for another build compares it with the host's, to say whose is
+/// the newer one ([`super::lobby::reject_text`]).
+pub fn build_time() -> u64 {
+    env!("OPENBF_BUILD_TIME").parse().unwrap_or(0)
+}
+
 /// The OS and CPU, for diagnostics.
 pub fn target() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)

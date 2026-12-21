@@ -59,7 +59,7 @@ pub use command::{
     cheat_bits, cheat_index, cheats_from_bits, validate_request, validate_request_bytes,
     GameCommand, GameRequest, LeftWhy, Refusal, ALL_CHEATS, ALL_SLOTS, CHEAT_COUNT,
 };
-pub use content::{build_id, fnv64, target, ContentManifest};
+pub use content::{build_id, build_time, fnv64, target, ContentManifest};
 pub use desync::DesyncReport;
 pub use dto::{AssistSettings, EnvSwitches, HumanSeat, PlayerProfile, RoundOptions, RoundSetup};
 pub use lobby::{GameNotice, HostInfo, LobbyPhase, LobbyPlayer, LobbyState};

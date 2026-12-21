@@ -168,35 +168,68 @@ fn restrict_keeps_the_intersection_and_says_what_went() {
     assert!(host.options.dlc_heroes_installed && !host.options.dlc_heroes);
 }
 
-/// Every refusal reads as plain text; the build refusal names both builds.
+/// Every refusal reads as plain text; the build refusal says whose version
+/// is newer and names both builds.
 #[test]
 fn reject_reasons_read_as_plain_text() {
     use net::RejectReason as R;
-    assert_eq!(
-        reject_text(R::Version, "build abc123, host def456+9f", "abc123"),
-        "The host runs a different openbf build (host: def456+9f, you: abc123)"
+    // A host from before the build time: the older one.
+    let old_host = reject_text(R::Version, "build abc123, host def456+9f", "abc123", 100);
+    assert!(old_host.starts_with("The host has an older version of OpenBF. Ask them to update"));
+    assert!(old_host.ends_with("(host: def456+9f, you: abc123)"));
+    let newer = reject_text(
+        R::Version,
+        "build abc123, host built 200, host def456",
+        "abc123",
+        100,
     );
-    assert_eq!(
+    assert!(newer.starts_with("The host has a newer version of OpenBF. Update yours"));
+    assert!(newer.contains("press Update"));
+    assert!(newer.ends_with("(host: def456, you: abc123)"));
+    let older = reject_text(
+        R::Version,
+        "build abc123, host built 50, host def456",
+        "abc123",
+        100,
+    );
+    assert!(older.starts_with("The host has an older version"));
+    // The same commit built twice with other changes, or no time here.
+    for (detail, ours) in [
+        ("build abc123+1, host built 100, host abc123+2", 100),
+        ("build abc123, host built 100, host def456", 0),
+    ] {
+        assert!(
+            reject_text(R::Version, detail, "x", ours).starts_with("The host has another version")
+        );
+    }
+    let protocol = |host: u16| {
         reject_text(
             R::Version,
-            &format!("protocol {}, host 2", net::PROTOCOL),
-            "x"
-        ),
-        format!(
-            "The host runs a different openbf build (host: protocol 2, you: protocol {})",
-            net::PROTOCOL
+            &format!("protocol {}, host {host}", net::PROTOCOL),
+            "x",
+            1,
         )
-    );
-    assert!(reject_text(R::Version, "", "x").contains("host: unknown, you: x"));
-    assert_eq!(reject_text(R::Full, "", "x"), "The game is full");
-    assert!(reject_text(R::Busy, "", "x").contains("loading"));
-    assert!(reject_text(R::Banned, "", "x").contains("removed"));
-    assert!(reject_text(R::BadName, "", "x").contains("player name"));
+    };
+    assert!(protocol(net::PROTOCOL + 1).starts_with("The host has a newer version"));
+    assert!(protocol(2).starts_with("The host has an older version"));
+    assert!(protocol(2).ends_with(&format!(
+        "(host: protocol 2, you: protocol {})",
+        net::PROTOCOL
+    )));
+    let unknown = reject_text(R::Version, "", "x", 1);
+    assert!(unknown.starts_with("The host has another version"));
+    assert!(unknown.contains("host: unknown, you: x"));
+    assert!(other_build_text("Alex", "abc", "def").starts_with("Alex has another version"));
+    assert!(other_build_text("", "abc", "def").starts_with("A player has another version"));
+    assert_eq!(reject_text(R::Full, "", "x", 1), "The game is full");
+    assert!(reject_text(R::Busy, "", "x", 1).contains("loading"));
+    assert!(reject_text(R::Banned, "", "x", 1).contains("removed"));
+    assert!(reject_text(R::BadName, "", "x", 1).contains("player name"));
     assert_eq!(
-        reject_text(R::Kicked, net::host::FELL_BEHIND_TEXT, "x"),
+        reject_text(R::Kicked, net::host::FELL_BEHIND_TEXT, "x", 1),
         net::host::FELL_BEHIND_TEXT
     );
-    assert!(reject_text(R::Kicked, "", "x").contains("removed"));
+    assert!(reject_text(R::Kicked, "", "x", 1).contains("removed"));
 }
 
 /// The name falls back when the profile's is not a valid one.

@@ -335,6 +335,11 @@ pub enum Notice {
         slot: u8,
         why: Refusal,
     },
+    /// The host refused a player with another build ([`super::lobby::other_build_text`]).
+    OtherBuild {
+        name: String,
+        build: String,
+    },
     Lobby(Vec<u8>),
     Message(Vec<u8>),
     /// A guest confirmed its last results page (LAN §4.8).
@@ -1040,6 +1045,12 @@ impl Peer {
                 }
             }
             NetEvent::Trouble { slot, on } => out.push(Notice::GuestTrouble { slot, on }),
+            NetEvent::Refused {
+                reason: net::RejectReason::Version,
+                name,
+                build,
+                ..
+            } => out.push(Notice::OtherBuild { name, build }),
             NetEvent::Refused { .. } => {}
         }
     }

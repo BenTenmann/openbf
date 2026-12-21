@@ -1995,6 +1995,7 @@ dependencies = [
  "rfd",
  "ron",
  "serde",
+ "serde_json",
  "wgpu",
  "winit",
 ]

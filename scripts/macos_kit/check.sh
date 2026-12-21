@@ -10,7 +10,8 @@
 # libvorbis encoder, Python does not run the setup's scripts, a binary is
 # not Apple Silicon or links a library outside macOS, the game does not
 # carry <build id>, the bundle's signature does not verify, or the kit's own
-# launcher (`openbf-launcher --check-kit`) misses a tool.
+# launcher (`openbf-launcher --check-kit`) misses a tool or does not read
+# where its updates come from (update-from.txt, when the kit has one).
 set -euo pipefail
 
 if [ $# -lt 2 ]; then
@@ -63,4 +64,9 @@ for tool in bake "base game" ffmpeg python; do
     grep -q "^$tool: .*/OpenBF/openbf_data/tools/" <<<"$report" ||
         fail "the kit's launcher takes its $tool from outside the kit"
 done
+if [ -f "$tools/update-from.txt" ]; then
+    repo=$(cat "$tools/update-from.txt")
+    grep -qxF "updates from: $repo" <<<"$report" ||
+        fail "the kit's launcher does not take its updates from $repo"
+fi
 echo "kit ok: $zip"

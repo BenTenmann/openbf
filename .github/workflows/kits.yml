@@ -7,13 +7,19 @@
 # Windows kit layout (only the launcher at the top, so it is the file to open):
 #   OpenBF/openbf-launcher.exe
 #   OpenBF/README-FIRST.txt
-#   OpenBF/openbf_data/tools/{bake,game,ffmpeg}.exe, python/, kit-version.txt
+#   OpenBF/openbf_data/tools/{bake,game,ffmpeg}.exe, python/, kit-version.txt,
+#       update-from.txt
 #
 # macOS kit layout (Apple Silicon only; the launcher in an app bundle so it
 # opens without a Terminal window, the release folder beside it):
 #   OpenBF/OpenBF.app/Contents/MacOS/openbf-launcher
 #   OpenBF/README-FIRST.txt
-#   OpenBF/openbf_data/tools/{bake,game,ffmpeg}, python/bin/python3, kit-version.txt
+#   OpenBF/openbf_data/tools/{bake,game,ffmpeg}, python/bin/python3,
+#       kit-version.txt, update-from.txt
+#
+# update-from.txt names this repository: the launcher's Update button
+# installs the newest `kit-*` release from it (launcher/src/update.rs), so
+# a pushed `kit-*` tag reaches every player whose kit has the button.
 #
 # Run it by hand (Actions > Kits > Run workflow; the zips are the run's
 # artifacts) or push a `kit-*` tag (both also attached to one pre-release).
@@ -78,6 +84,7 @@ jobs:
           Expand-Archive python.zip "$tools/python"
           Copy-Item scripts/windows_kit/README-FIRST.txt $kit/
           Set-Content "$tools/kit-version.txt" $sha
+          Set-Content "$tools/update-from.txt" "${{ github.repository }}"
           $zip = "OpenBF-windows-$sha.zip"
           Compress-Archive -Path $kit -DestinationPath $zip
           "KIT=$zip" | Out-File -Append $env:GITHUB_ENV
@@ -135,7 +142,7 @@ jobs:
         run: |
           set -euo pipefail
           sha="${GITHUB_SHA:0:12}"
-          zip=$(scripts/macos_kit/assemble.sh engine/target/release ffmpeg.zip python.tar.gz "$sha" .)
+          zip=$(scripts/macos_kit/assemble.sh engine/target/release ffmpeg.zip python.tar.gz "$sha" . "$GITHUB_REPOSITORY")
           echo "KIT=${zip#./}" >> "$GITHUB_ENV"
           echo "SHA12=$sha" >> "$GITHUB_ENV"
 
@@ -179,3 +186,6 @@ jobs:
             - Mac (Apple Silicon): `OpenBF-macos-*.zip`. Unzip it and follow
               README-FIRST.txt: it unlocks the download and fetches the
               game's files through Steam.
+
+            Already playing? Open the OpenBF launcher and click Update (a
+            copy from before the Update button: README-FIRST.txt, UPDATES).

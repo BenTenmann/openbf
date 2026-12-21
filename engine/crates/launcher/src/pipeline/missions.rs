@@ -13,7 +13,9 @@ use anyhow::{Context, Result};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-const EMBEDDED_PY: &[(&str, &str)] = &[
+/// The scripts the setup runs, as compiled in (also part of the data's
+/// recipe: [`super::recipe`]).
+pub(super) const EMBEDDED_PY: &[(&str, &str)] = &[
     (
         "extract_lua.py",
         include_str!("../../../../../scripts/extract_lua.py"),
@@ -48,7 +50,7 @@ const EMBEDDED_PY: &[(&str, &str)] = &[
     ),
 ];
 
-const EMBEDDED_CORRECTIONS: &[(&str, &str)] = &[
+pub(super) const EMBEDDED_CORRECTIONS: &[(&str, &str)] = &[
     (
         "bf1-pc.json",
         include_str!("../../../manifest/data/gameplay/corrections-v1/bf1-pc.json"),

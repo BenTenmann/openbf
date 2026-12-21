@@ -31,6 +31,10 @@ pub fn check(paths: &LauncherPaths) -> bool {
         "kit version: {}",
         version.as_deref().map_or("none (not a kit)", str::trim)
     );
+    println!(
+        "updates from: {}",
+        crate::update::kit_info(paths).map_or("none".into(), |k| k.repo)
+    );
     if paths.translocated {
         needed(
             "macOS",

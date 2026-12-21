@@ -24,6 +24,7 @@ fn rejected(c: &Client) -> Option<RejectReason> {
 fn session_handshake_accepts_and_rejects() {
     let mut cfg = Net::host_config();
     cfg.max_players = 3;
+    cfg.build_time = 1_766_275_200;
     let mut net = Net::new(1, lan(), cfg);
     net.host.set_lobby(b"lobby-v1".to_vec());
     let a = net.join(1, "Alice", 1, Player::new(10.0, 1.0, 1));
@@ -50,7 +51,17 @@ fn session_handshake_accepts_and_rejects() {
         ClientEvent::Rejected { detail, .. } => Some(detail.clone()),
         _ => None,
     });
-    assert!(detail.unwrap().contains("other-build"));
+    // The host's build time between, its build last (what older clients read).
+    assert_eq!(
+        detail.unwrap(),
+        format!("build other-build, host built 1766275200, host {BUILD}")
+    );
+    // The host hears who could not join, with which build.
+    assert!(net.host_events.iter().any(|(_, ev)| matches!(
+        ev,
+        NetEvent::Refused { reason: RejectReason::Version, name, build, .. }
+            if name == "Bob" && build == "other-build"
+    )));
     assert_eq!(rejected(&net.clients[c]), Some(RejectReason::BadName));
     assert_eq!(rejected(&net.clients[d]), Some(RejectReason::BadName));
     assert_eq!(rejected(&net.clients[f]), Some(RejectReason::Full));

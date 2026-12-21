@@ -116,7 +116,18 @@ PLAYING TOGETHER
 UPDATES
 -------
 
-When you get a new zip:
+Each time you open OpenBF.app, it looks for a new version. When there is
+one, it says "A new version of OpenBF is out" beside an Update button.
+Click Update: it downloads the new version, puts it in place, starts again
+and updates your game. That takes a few seconds, or about an hour when the
+game's data changed too. These updates need no Terminal step. Your player
+profile and saves are kept.
+
+Everyone needs the same version, or the game will not connect. When it
+cannot, the game says whose version is the older one.
+
+Without the button (a copy from before it, or the update failed), with the
+new zip:
 
 1. Quit OpenBF. Unzip the new zip: it makes a new OpenBF folder (Finder may
    call it "OpenBF 2").
@@ -130,10 +141,8 @@ When you get a new zip:
 4. Delete the new folder. Do the UNLOCK steps again for your old OpenBF
    folder.
 
-5. Open OpenBF.app and click "Update game" (it builds again). Your player
-   profile and saves are kept.
-
-Everyone needs the same version, or the game will not connect.
+5. Open OpenBF.app and click "Update game". Your player profile and saves
+   are kept.
 
 
 IF SOMETHING GOES WRONG

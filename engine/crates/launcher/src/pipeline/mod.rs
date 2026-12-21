@@ -10,6 +10,9 @@
 //!    `openbf-launcher --audio-restore-worker` for native Rust audio restoration
 //! 6. Pack into always-split `openbf.exe` (~20 MB) + `openbf.pak` via `--write-pack --split-at 0`
 //!
+//! Updating a built game to a newer release whose data recipe is the same
+//! skips steps 2 to 6: only the new game binary goes in place ([`recipe`]).
+//!
 //! All intermediate extraction, Lua, mission, and bake staging lives in
 //! `openbf_data/.setup_tmp` and is removed automatically when setup finishes,
 //! fails, or is cancelled so the game folder stays minimal and clean.
@@ -17,6 +20,7 @@
 pub mod audio_restore;
 pub mod missions;
 pub mod rebake;
+pub mod recipe;
 pub mod scan;
 
 use crate::config::LauncherConfig;
@@ -316,8 +320,18 @@ pub fn run_setup(
         anyhow!("base game binary not found (expected openbf{EXE_SUFFIX} or game{EXE_SUFFIX})")
     })?;
     let launcher_exe = std::env::current_exe().context("locating launcher executable")?;
-
+    // The bake must start (macOS stops a quarantined tool) to say its versions.
     paths.release_quarantine();
+    let recipe = recipe::recipe(&bake_bin, &plan)?;
+    if recipe::quick_update(paths, &base_game_bin, &recipe, sink.as_ref())? {
+        sink.on_line(&format!(
+            "Update complete in {}s -> {}",
+            started.elapsed().as_secs(),
+            paths.game_out.display()
+        ));
+        return Ok(());
+    }
+
     check_ffmpeg()?;
     let (python_bin, python_extra) = find_python(&paths.tools_dirs())?;
 
@@ -417,6 +431,7 @@ pub fn run_setup(
         &temp.dir,
     )?;
     paths.record_built_from(&base_game_bin)?;
+    paths.record_built_recipe(&recipe)?;
 
     // Drop temp workspace explicitly so cleanup errors (if any) happen before "Setup complete".
     drop(temp);
@@ -529,7 +544,7 @@ fn mount_arg(name: &str, dir: &Path) -> OsString {
     arg
 }
 
-fn replace_file(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn replace_file(src: &Path, dst: &Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     if dst.exists() {
         let backup = dst.with_extension("old");

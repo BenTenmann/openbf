@@ -105,9 +105,14 @@ impl HostCore {
                 format!("protocol {protocol}, host {PROTOCOL}"),
             ))
         } else if build != self.config.build {
+            // The host's own build last, as clients before the build time read it.
+            let made = match self.config.build_time {
+                0 => String::new(),
+                t => format!(", host built {t}"),
+            };
             Err(refuse(
                 RejectReason::Version,
-                format!("build {build}, host {}", self.config.build),
+                format!("build {build}{made}, host {}", self.config.build),
             ))
         } else if self.banned_tokens.contains(&token) || self.banned_ips.contains(&addr.ip()) {
             Err(refuse(RejectReason::Banned, String::new()))
@@ -126,7 +131,12 @@ impl HostCore {
                 peer.conn
                     .send_reliable(&Msg::Reject { reason, detail }.encode());
                 peer.phase = Phase::Closing(self.now + CLOSE_LINGER);
-                self.events.push_back(NetEvent::Refused { addr, reason });
+                self.events.push_back(NetEvent::Refused {
+                    addr,
+                    reason,
+                    name,
+                    build,
+                });
                 return;
             }
         };

@@ -322,6 +322,7 @@ impl NetplaySession {
         let transport = UdpTransport::host(args.port)
             .with_context(|| format!("UDP port {} is in use or not allowed", args.port))?;
         let mut config = HostConfig::new(build.clone(), profile.name.clone());
+        config.build_time = game::netplay::build_time();
         config.profile = profile.encode();
         config.max_players = max_players;
         if !lag_comp {
@@ -741,6 +742,7 @@ impl NetplaySession {
                         reason,
                         &detail,
                         &game::netplay::build_id(),
+                        game::netplay::build_time(),
                     );
                     out.push(NetAction::Ended(why));
                 }
@@ -963,6 +965,13 @@ impl NetplaySession {
                         st.seat(slot, name, side);
                         Ok(())
                     });
+                }
+                Notice::OtherBuild { name, build } => {
+                    out.push(NetAction::Line(game::netplay::lobby::other_build_text(
+                        &name,
+                        &build,
+                        &game::netplay::build_id(),
+                    )))
                 }
                 Notice::Refused { slot, why } => out.push(NetAction::Line(format!(
                     "{}'s request was refused ({why:?})",

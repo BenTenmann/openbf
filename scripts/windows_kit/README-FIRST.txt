@@ -48,11 +48,20 @@ PLAYING TOGETHER
 UPDATES
 -------
 
-When you get a new zip, unzip it over this folder and choose "Replace the
-files". Open openbf-launcher.exe and click "Update game" (it builds again,
-about an hour). Your player profile and saves are kept.
+Each time you open openbf-launcher.exe, it looks for a new version. When
+there is one, it says "A new version of OpenBF is out" beside an Update
+button. Click Update: it downloads the new version, puts it in place,
+starts again and updates your game. That takes a few seconds, or about an
+hour when the game's data changed too. Your player profile and saves are
+kept.
 
-Both players need the same version, or the game will not connect.
+Everyone needs the same version, or the game will not connect. When it
+cannot, the game says whose version is the older one.
+
+Without the button (a copy from before it, or the update failed): unzip
+the new zip over this folder and choose "Replace the files". Open
+openbf-launcher.exe and click "Update game". Your player profile and saves
+are kept.
 
 
 IF SOMETHING GOES WRONG
